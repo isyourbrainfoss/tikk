@@ -12,6 +12,7 @@ pub mod order;
 pub mod paths;
 pub mod scroll_anchor;
 pub mod store;
+pub mod stores;
 pub mod sync;
 
 #[cfg(feature = "ui")]

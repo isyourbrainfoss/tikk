@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ics;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug)]
 pub struct StoreError(pub String);
@@ -70,6 +70,10 @@ pub struct List {
     pub sync_token: Option<String>,
     pub ctag: Option<String>,
     pub deleted: bool,
+    /// When set, completed tasks stay in a section at the bottom of the list.
+    pub show_completed: bool,
+    /// Last store layout used by Sort by store, if any.
+    pub store_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,8 +249,7 @@ impl Store {
     pub fn list(&self, id: i64) -> Result<List, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, account_id, href, display_name, color, sync_token, ctag, deleted
-                 FROM lists WHERE id = ?1",
+                &format!("SELECT {LIST_COLS} FROM lists WHERE id = ?1"),
                 [id],
                 map_list,
             )
@@ -321,6 +324,267 @@ impl Store {
             )
             .map_err(db_err)?;
         Ok(())
+    }
+
+    pub fn set_show_completed(&self, id: i64, show: bool) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE lists SET show_completed = ?1 WHERE id = ?2",
+                params![i64::from(show), id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn set_store_name(&self, id: i64, name: Option<&str>) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE lists SET store_name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Point a local list at an account so the next sync creates the calendar
+    /// and uploads its tasks. A list that already has a server href is refused.
+    pub fn attach_account(&self, list_id: i64, account_id: i64) -> Result<(), StoreError> {
+        let list = self.list(list_id)?;
+        if list.href.is_some() {
+            return Err(StoreError("this list is already on a server".to_string()));
+        }
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE lists SET account_id = ?1 WHERE id = ?2",
+            params![account_id, list_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE tasks SET dirty = 1 WHERE list_id = ?1 AND tombstone = 0",
+            [list_id],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn open_count(&self, list_id: i64) -> Result<i64, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM tasks
+                 WHERE list_id = ?1 AND tombstone = 0 AND completed = 0
+                 AND (status IS NULL OR UPPER(status) != 'CANCELLED')",
+                [list_id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    pub fn layouts(&self) -> Result<Vec<crate::stores::StoreLayout>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name FROM store_layouts ORDER BY builtin DESC, name COLLATE NOCASE",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        let mut layouts = Vec::with_capacity(rows.len());
+        for (id, name) in rows {
+            layouts.push(self.layout_by_id(id, name)?);
+        }
+        Ok(layouts)
+    }
+
+    pub fn layout_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::stores::StoreLayout>, StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM store_layouts WHERE name = ?1 COLLATE NOCASE",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match found {
+            Some(id) => {
+                let stored = self
+                    .conn
+                    .query_row(
+                        "SELECT name FROM store_layouts WHERE id = ?1",
+                        [id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .map_err(db_err)?;
+                Ok(Some(self.layout_by_id(id, stored)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn learn_category(&self, item_name: &str, slug: &str) -> Result<(), StoreError> {
+        let key = crate::stores::match_key(item_name);
+        if key.is_empty() {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO learned_categories (name_key, category_slug) VALUES (?1, ?2)
+                 ON CONFLICT(name_key) DO UPDATE SET category_slug = excluded.category_slug",
+                params![key, slug],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn learned_categories(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name_key, category_slug FROM learned_categories")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db_err)?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    pub fn create_layout(&self, name: &str) -> Result<(), StoreError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError("the store needs a name".into()));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO store_layouts (name, builtin) VALUES (?1, 0)",
+                [trimmed],
+            )
+            .map_err(db_err)?;
+        let id = self.conn.last_insert_rowid();
+        self.conn
+            .execute(
+                "INSERT INTO store_categories (layout_id, slug, name, position) VALUES (?1, 'other', 'Annet', 0)",
+                [id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn rename_layout(&self, name: &str, new_name: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE store_layouts SET name = ?1 WHERE name = ?2 COLLATE NOCASE",
+                params![new_name.trim(), name],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn delete_layout(&self, name: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM store_categories WHERE layout_id IN
+             (SELECT id FROM store_layouts WHERE name = ?1 COLLATE NOCASE)",
+            [name],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM store_layouts WHERE name = ?1 COLLATE NOCASE",
+            [name],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn add_aisle(&self, layout_name: &str, aisle_name: &str) -> Result<(), StoreError> {
+        let trimmed = aisle_name.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError("the aisle needs a name".into()));
+        }
+        let id = self.layout_id(layout_name)?;
+        let position: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM store_categories WHERE layout_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        let slug = format!("custom-{}", uuid::Uuid::new_v4());
+        self.conn
+            .execute(
+                "INSERT INTO store_categories (layout_id, slug, name, position) VALUES (?1, ?2, ?3, ?4)",
+                params![id, slug, trimmed, position],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn rename_aisle(
+        &self,
+        layout_name: &str,
+        slug: &str,
+        aisle_name: &str,
+    ) -> Result<(), StoreError> {
+        let id = self.layout_id(layout_name)?;
+        self.conn
+            .execute(
+                "UPDATE store_categories SET name = ?1 WHERE layout_id = ?2 AND slug = ?3",
+                params![aisle_name.trim(), id, slug],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn remove_aisle(&self, layout_name: &str, slug: &str) -> Result<(), StoreError> {
+        let id = self.layout_id(layout_name)?;
+        self.conn
+            .execute(
+                "DELETE FROM store_categories WHERE layout_id = ?1 AND slug = ?2",
+                params![id, slug],
+            )
+            .map_err(db_err)?;
+        self.repack_aisles(id)
+    }
+
+    /// `slugs` is the desired order. Missing slugs stay at the end.
+    pub fn reorder_aisles(&self, layout_name: &str, slugs: &[String]) -> Result<(), StoreError> {
+        let id = self.layout_id(layout_name)?;
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        for (index, slug) in slugs.iter().enumerate() {
+            tx.execute(
+                "UPDATE store_categories SET position = ?1 WHERE layout_id = ?2 AND slug = ?3",
+                params![index as i64, id, slug],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn restore_builtin_layouts(&self) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM store_categories WHERE layout_id IN (SELECT id FROM store_layouts WHERE builtin = 1)",
+            [],
+        )
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM store_layouts WHERE builtin = 1", [])
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        self.seed_builtin_layouts()
     }
 
     pub fn create_task(
@@ -591,13 +855,11 @@ impl Store {
 
     fn lists_filtered(&self, include_deleted: bool) -> Result<Vec<List>, StoreError> {
         let sql = if include_deleted {
-            "SELECT id, account_id, href, display_name, color, sync_token, ctag, deleted
-             FROM lists ORDER BY id"
+            format!("SELECT {LIST_COLS} FROM lists ORDER BY id")
         } else {
-            "SELECT id, account_id, href, display_name, color, sync_token, ctag, deleted
-             FROM lists WHERE deleted = 0 ORDER BY id"
+            format!("SELECT {LIST_COLS} FROM lists WHERE deleted = 0 ORDER BY id")
         };
-        let mut stmt = self.conn.prepare(sql).map_err(db_err)?;
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
         let rows = stmt
             .query_map([], map_list)
             .map_err(db_err)?
@@ -620,60 +882,180 @@ impl Store {
 
     fn migrate(&self) -> Result<(), StoreError> {
         let version = self.user_version()?;
-        if version == SCHEMA_VERSION {
-            return Ok(());
-        }
-        if version != 0 {
+        if version > SCHEMA_VERSION {
             return Err(StoreError(format!(
                 "database version {version} is newer than this Tikk"
             )));
         }
+        if version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        if version == 0 {
+            self.conn
+                .execute_batch(
+                    "CREATE TABLE accounts (
+                        id INTEGER PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        goa_account_id TEXT,
+                        server_url TEXT,
+                        username TEXT,
+                        caldav_home TEXT
+                     );
+                     CREATE TABLE lists (
+                        id INTEGER PRIMARY KEY,
+                        account_id INTEGER REFERENCES accounts(id),
+                        href TEXT,
+                        display_name TEXT NOT NULL,
+                        color TEXT,
+                        sync_token TEXT,
+                        ctag TEXT,
+                        deleted INTEGER NOT NULL DEFAULT 0
+                     );
+                     CREATE TABLE tasks (
+                        id INTEGER PRIMARY KEY,
+                        uid TEXT NOT NULL,
+                        list_id INTEGER NOT NULL REFERENCES lists(id),
+                        href TEXT,
+                        etag TEXT,
+                        raw_ics TEXT NOT NULL,
+                        base_ics TEXT,
+                        summary TEXT,
+                        status TEXT,
+                        completed INTEGER NOT NULL DEFAULT 0,
+                        parent_uid TEXT,
+                        sort_order INTEGER,
+                        created INTEGER,
+                        last_modified INTEGER,
+                        due TEXT,
+                        dirty INTEGER NOT NULL DEFAULT 0,
+                        tombstone INTEGER NOT NULL DEFAULT 0,
+                        UNIQUE (list_id, uid)
+                     );
+                     PRAGMA user_version = 1;",
+                )
+                .map_err(db_err)?;
+        }
+        if self.user_version()? < 2 {
+            self.conn
+                .execute_batch(
+                    "ALTER TABLE lists ADD COLUMN show_completed INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE lists ADD COLUMN store_name TEXT;
+                     CREATE TABLE store_layouts (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL UNIQUE,
+                        builtin INTEGER NOT NULL DEFAULT 0
+                     );
+                     CREATE TABLE store_categories (
+                        id INTEGER PRIMARY KEY,
+                        layout_id INTEGER NOT NULL REFERENCES store_layouts(id) ON DELETE CASCADE,
+                        slug TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        position INTEGER NOT NULL
+                     );
+                     CREATE TABLE learned_categories (
+                        name_key TEXT PRIMARY KEY,
+                        category_slug TEXT NOT NULL
+                     );
+                     UPDATE tasks SET completed = 1
+                     WHERE UPPER(status) = 'CANCELLED' AND completed = 0;
+                     PRAGMA user_version = 2;",
+                )
+                .map_err(db_err)?;
+            self.seed_builtin_layouts()?;
+        }
+        Ok(())
+    }
+
+    fn layout_id(&self, name: &str) -> Result<i64, StoreError> {
         self.conn
-            .execute_batch(
-                "CREATE TABLE accounts (
-                    id INTEGER PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    goa_account_id TEXT,
-                    server_url TEXT,
-                    username TEXT,
-                    caldav_home TEXT
-                 );
-                 CREATE TABLE lists (
-                    id INTEGER PRIMARY KEY,
-                    account_id INTEGER REFERENCES accounts(id),
-                    href TEXT,
-                    display_name TEXT NOT NULL,
-                    color TEXT,
-                    sync_token TEXT,
-                    ctag TEXT,
-                    deleted INTEGER NOT NULL DEFAULT 0
-                 );
-                 CREATE TABLE tasks (
-                    id INTEGER PRIMARY KEY,
-                    uid TEXT NOT NULL,
-                    list_id INTEGER NOT NULL REFERENCES lists(id),
-                    href TEXT,
-                    etag TEXT,
-                    raw_ics TEXT NOT NULL,
-                    base_ics TEXT,
-                    summary TEXT,
-                    status TEXT,
-                    completed INTEGER NOT NULL DEFAULT 0,
-                    parent_uid TEXT,
-                    sort_order INTEGER,
-                    created INTEGER,
-                    last_modified INTEGER,
-                    due TEXT,
-                    dirty INTEGER NOT NULL DEFAULT 0,
-                    tombstone INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE (list_id, uid)
-                 );
-                 PRAGMA user_version = 1;",
+            .query_row(
+                "SELECT id FROM store_layouts WHERE name = ?1 COLLATE NOCASE",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    fn layout_by_id(
+        &self,
+        id: i64,
+        name: String,
+    ) -> Result<crate::stores::StoreLayout, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT slug, name FROM store_categories WHERE layout_id = ?1 ORDER BY position, id",
             )
             .map_err(db_err)?;
+        let categories = stmt
+            .query_map([id], |row| {
+                Ok(crate::stores::Aisle {
+                    slug: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(crate::stores::StoreLayout { name, categories })
+    }
+
+    fn repack_aisles(&self, layout_id: i64) -> Result<(), StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM store_categories WHERE layout_id = ?1 ORDER BY position, id")
+            .map_err(db_err)?;
+        let ids = stmt
+            .query_map([layout_id], |row| row.get::<_, i64>(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        for (index, id) in ids.iter().enumerate() {
+            self.conn
+                .execute(
+                    "UPDATE store_categories SET position = ?1 WHERE id = ?2",
+                    params![index as i64, id],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    fn seed_builtin_layouts(&self) -> Result<(), StoreError> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM store_layouts WHERE builtin = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if count > 0 {
+            return Ok(());
+        }
+        for layout in crate::stores::builtin_layouts() {
+            self.conn
+                .execute(
+                    "INSERT INTO store_layouts (name, builtin) VALUES (?1, 1)",
+                    [layout.name.as_str()],
+                )
+                .map_err(db_err)?;
+            let id = self.conn.last_insert_rowid();
+            for (position, aisle) in layout.categories.iter().enumerate() {
+                self.conn
+                    .execute(
+                        "INSERT INTO store_categories (layout_id, slug, name, position)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![id, aisle.slug, aisle.name, position as i64],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
         Ok(())
     }
 }
+
+const LIST_COLS: &str = "id, account_id, href, display_name, color, sync_token, ctag, deleted, show_completed, store_name";
 
 const TASK_COLS: &str = "tasks.id, tasks.uid, tasks.list_id, tasks.href, tasks.etag, tasks.raw_ics,
     tasks.base_ics, tasks.summary, tasks.status, tasks.completed, tasks.parent_uid, tasks.sort_order,
@@ -736,6 +1118,7 @@ fn map_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
 
 fn map_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
     let deleted: i64 = row.get(7)?;
+    let show_completed: i64 = row.get(8)?;
     Ok(List {
         id: row.get(0)?,
         account_id: row.get(1)?,
@@ -745,6 +1128,8 @@ fn map_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
         sync_token: row.get(5)?,
         ctag: row.get(6)?,
         deleted: deleted != 0,
+        show_completed: show_completed != 0,
+        store_name: row.get(9)?,
     })
 }
 
@@ -795,7 +1180,13 @@ mod tests {
     #[test]
     fn schema_has_no_password_and_is_versioned() {
         let store = Store::open_memory().unwrap();
-        assert_eq!(store.user_version().unwrap(), 1);
+        assert_eq!(store.user_version().unwrap(), 2);
+        let lists = column_names(&store, "lists");
+        assert!(lists.iter().any(|name| name == "show_completed"));
+        assert!(lists.iter().any(|name| name == "store_name"));
+        let layouts = store.layouts().unwrap();
+        assert!(layouts.iter().any(|layout| layout.name == "Coop Mega"));
+        assert!(layouts.iter().any(|layout| layout.name == "Rema 1000"));
         for table in ["accounts", "lists", "tasks"] {
             let names = column_names(&store, table);
             assert!(
@@ -947,6 +1338,70 @@ mod tests {
                 .iter()
                 .all(|list| list.id != remote.id)
         );
+    }
+
+    #[test]
+    fn version_one_gains_layouts_and_keeps_lists() {
+        let dir = std::env::temp_dir().join(format!("tikk-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tikk.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, goa_account_id TEXT,
+                    server_url TEXT, username TEXT, caldav_home TEXT);
+                 CREATE TABLE lists (
+                    id INTEGER PRIMARY KEY, account_id INTEGER, href TEXT,
+                    display_name TEXT NOT NULL, color TEXT, sync_token TEXT,
+                    ctag TEXT, deleted INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY, uid TEXT NOT NULL, list_id INTEGER NOT NULL,
+                    href TEXT, etag TEXT, raw_ics TEXT NOT NULL, base_ics TEXT,
+                    summary TEXT, status TEXT, completed INTEGER NOT NULL DEFAULT 0,
+                    parent_uid TEXT, sort_order INTEGER, created INTEGER,
+                    last_modified INTEGER, due TEXT, dirty INTEGER NOT NULL DEFAULT 0,
+                    tombstone INTEGER NOT NULL DEFAULT 0, UNIQUE (list_id, uid));
+                 INSERT INTO lists (display_name) VALUES ('Handleliste');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.user_version().unwrap(), 2);
+        assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
+        assert!(!store.lists().unwrap()[0].show_completed);
+        assert!(store.layout_by_name("Coop Mega").unwrap().is_some());
+        store
+            .set_show_completed(store.lists().unwrap()[0].id, true)
+            .unwrap();
+        store.learn_category("2 l melk", "drinks").unwrap();
+        assert_eq!(
+            store
+                .learned_categories()
+                .unwrap()
+                .get("melk")
+                .map(String::as_str),
+            Some("drinks")
+        );
+        let account = store
+            .create_account(
+                AccountKind::Manual,
+                None,
+                Some("https://cloud.example"),
+                Some("ada"),
+                None,
+            )
+            .unwrap();
+        let id = store.lists().unwrap()[0].id;
+        store.create_task(id, "Melk", None, Some(0)).unwrap();
+        store.attach_account(id, account).unwrap();
+        assert_eq!(store.list(id).unwrap().account_id, Some(account));
+        assert!(store.tasks(id).unwrap().iter().all(|task| task.dirty));
+        assert!(store.attach_account(id, account).is_ok());
+        store.set_list_href(id, "/cal/shop/").unwrap();
+        assert!(store.attach_account(id, account).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
