@@ -10,13 +10,47 @@ This app has not been run on a phone. GNOME Online Accounts has not been tried a
 
 `Cargo.toml` sets `rust-version = "1.85"` so dependency resolution stays conservative. The practical floor is Rust 1.95, because `oo7` 0.7.3 requires it. The desk compiler is rustc 1.100.1. The Flatpak build uses `org.freedesktop.Sdk.Extension.rust-stable` 26.08. Crates were kept on versions that compiler can build (`icalendar` 0.17.6, `gtk4` 0.10, `libadwaita` 0.8, `libdav` 0.11.2). If the SDK rejects a crate, pin an older release of that crate. Do not drop `oo7` 0.7 first.
 
+## 2026-12-02 — Developer name in Bazaar is isyourbrainfoss
+
+### What
+
+The AppStream `<developer>` name is `isyourbrainfoss` (lowercase), so Bazaar shows that under the app title. The developer id is unchanged: `io.github.isyourbrainfoss`. Cargo.toml authors and the iCalendar `PRODID` for newly written tasks are also `isyourbrainfoss` (`-//isyourbrainfoss//Tikk//EN`). Existing CalDAV rows keep the PRODID already stored in their raw text.
+
+### Why
+
+The signed Flatpak repo's other apps should all show the same developer name in Bazaar. This metainfo had `Isyour Brainfoss`.
+
+### Files
+
+- `data/io.github.isyourbrainfoss.Tikk.metainfo.xml.in`
+- `Cargo.toml`
+- `src/ics.rs`
+- `CHANGELOG.md`
+- `docs/AVVIK.md`
+
+### sha256
+
+| File | sha256 |
+| --- | --- |
+| `data/io.github.isyourbrainfoss.Tikk.metainfo.xml.in` | `178b20d6b056e80d38bce68356ef918b2d83b722cb0b81489adf0f7894ed3939` |
+
+Also added to the table at the bottom of this file.
+
+### Off switch
+
+None.
+
+### Rollback
+
+Revert this entry's commit.
+
 ## 2026-12-02 — Calendar text is patched, not rebuilt
 
 ### What
 
 Parsing and editing iCalendar does not round-trip through the `icalendar` writer's struct. The file is unfolded (a continuation line starts with a space or a tab), the `VTODO` is found, and a changed property is replaced in the raw text. Newlines stay CRLF or LF, matching the input. Lines are not refolded. Unknown properties, `X-` properties, `VALARM`, and other child components stay byte for byte.
 
-The `icalendar` crate is used only to build a new task: an empty calendar, `VERSION`, and `PRODID:-//Isyour Brainfoss//Tikk//EN`.
+The `icalendar` crate is used only to build a new task: an empty calendar, `VERSION`, and `PRODID:-//isyourbrainfoss//Tikk//EN`.
 
 Reading, sorting, and drawing never change `LAST-MODIFIED`, `DTSTAMP`, or `CREATED`. A real edit bumps `LAST-MODIFIED` and `DTSTAMP`. `SEQUENCE` increments only when it is already present. Completing writes `STATUS:COMPLETED`, `COMPLETED:<utc>`, and `PERCENT-COMPLETE:100`. Uncompleting removes `COMPLETED`, sets `STATUS:NEEDS-ACTION`, and sets `PERCENT-COMPLETE:0`. An all-day due date is written `DUE;VALUE=DATE:YYYYMMDD`.
 
@@ -499,7 +533,7 @@ Computed with `sha256sum` after `cargo fmt`.
 
 | File | sha256 |
 | --- | --- |
-| `src/ics.rs` | `3b8dc1b1b8848036aa0daf3d1de11a5c89876faeaed2ce8eeb7ae9a6cbbd012e` |
+| `src/ics.rs` | `3e0f9e6a97569ed517ccd6666dfead762f07697abcdc6cc627c7b1b533d22388` |
 | `src/model.rs` | `f3eb6c0a1731fea569dc44eb611265e381369c73ea860c4128c25ea311cf58ba` |
 | `src/merge.rs` | `1863caf47d70dc0811610ee625e4fe10b1c816a5fc6cd4a5305149ebf8b18072` |
 | `src/store.rs` | `e0c1e9bc0ac69e42bc8d131118e9715cba25af704d7f04e0e00123800fd9bc6d` |
@@ -524,3 +558,4 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/accounts/secrets.rs` | `47550a728d935cf6e0ad91655302e94a77c7cad2ac6b49b9da2130fcf9d5aaed` |
 | `src/app.rs` | `51650d8a62c4e1471351c538eff58018dfb054df03074b8ac8fa54360944ab98` |
 | `src/style.css` | `69a3fd522b7eabca260a7db14b9e0bd95a87e968b9bf6b86dc5f3718566e9bc7` |
+| `Cargo.toml` | `7d969fc9aea6c69c690702d71bd3d6383f8be2916d73449a71db77dbfa242ba2` |

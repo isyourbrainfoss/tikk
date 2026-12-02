@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The AppStream developer name shown in Bazaar is `isyourbrainfoss`.
+
 ## 0.3.0 — 2026-12-02
 
 - Screenshots show the Norwegian shell, the single menu, the sync status, and the interval setting. The sync mark is a drawn arc, so a still image shows it, and it turns while a sync runs. If GTK will not report the menu's position, the shot places it under the menu button.

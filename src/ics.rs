@@ -275,7 +275,7 @@ pub fn new_todo(uid: &str, summary: &str, now: &str) -> String {
     let mut calendar = Calendar::empty();
     calendar
         .append_property(Property::new("VERSION", "2.0"))
-        .append_property(Property::new("PRODID", "-//Isyour Brainfoss//Tikk//EN"));
+        .append_property(Property::new("PRODID", "-//isyourbrainfoss//Tikk//EN"));
     calendar.push(todo);
     fold_calendar(&calendar.to_string())
 }
@@ -605,7 +605,7 @@ fn calendar_preamble(raw: &str, tree: &[Comp], nl: &str) -> String {
         .find(|comp| comp.name.eq_ignore_ascii_case("VCALENDAR"))
     else {
         return format!(
-            "BEGIN:VCALENDAR{nl}VERSION:2.0{nl}PRODID:-//Isyour Brainfoss//Tikk//EN{nl}"
+            "BEGIN:VCALENDAR{nl}VERSION:2.0{nl}PRODID:-//isyourbrainfoss//Tikk//EN{nl}"
         );
     };
     let mut preamble = format!("BEGIN:VCALENDAR{nl}");
@@ -1299,7 +1299,7 @@ mod tests {
     fn new_todo_uses_icalendar_and_parses_back() {
         let raw = new_todo("fresh@tikk", "Bread", NOW);
         assert!(raw.contains("BEGIN:VTODO"));
-        assert!(raw.contains("PRODID:-//Isyour Brainfoss//Tikk//EN"));
+        assert!(raw.contains("PRODID:-//isyourbrainfoss//Tikk//EN"));
         let fields = first_todo(&raw).unwrap();
         assert_eq!(fields.uid, "fresh@tikk");
         assert_eq!(fields.summary, "Bread");
@@ -1307,7 +1307,7 @@ mod tests {
         assert_eq!(fields.raw_created.as_deref(), Some(NOW));
         let renamed = set_summary(&raw, "Rye", "20261202T160000Z").unwrap();
         assert!(renamed.contains("SUMMARY:Rye"));
-        assert!(renamed.contains("PRODID:-//Isyour Brainfoss//Tikk//EN"));
+        assert!(renamed.contains("PRODID:-//isyourbrainfoss//Tikk//EN"));
         assert_eq!(
             first_todo(&renamed).unwrap().raw_created.as_deref(),
             Some(NOW)
