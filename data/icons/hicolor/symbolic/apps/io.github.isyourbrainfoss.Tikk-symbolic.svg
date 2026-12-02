@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <path fill="#bebebe" d="M2 1.5h8.2A1.5 1.5 0 0 1 11.7 3v6.2L8.4 12.2H3.5A1.5 1.5 0 0 1 2 10.7V1.5zm1.6 3.1h4.6v1.15H3.6zm0 2.3h3.5v1.15H3.6z"/>
-  <path fill="#bebebe" d="M8.1 7.15 9.85 9.05 14.7 3.7l1.05 1.05-5.9 6.45-2.8-2.95z"/>
+  <rect x="0.9" y="0.9" width="14.2" height="14.2" rx="3.4" fill="none" stroke="#bebebe" stroke-width="1.5"/>
+  <path d="M4.1 8.15 L6.55 10.7 L11.9 5.15" fill="none" stroke="#bebebe" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

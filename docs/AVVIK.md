@@ -234,6 +234,34 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — App icon
+
+### What
+
+The full-colour icon is one rounded square, green to teal (`#5EE0A8` to `#14A37A` to `#0C6E66`), with one white check. The symbolic icon is the same two strokes in `#bebebe`, with no mask. The AppStream primary colours match the new green. Previews at 512, 128, and 48 px are not in the repo.
+
+### Why
+
+The old icon stacked a sheet of paper and a check that crossed it. At 48 px the paper and the check fought each other.
+
+### Files
+
+- `data/icons/hicolor/scalable/apps/io.github.isyourbrainfoss.Tikk.svg`
+- `data/icons/hicolor/symbolic/apps/io.github.isyourbrainfoss.Tikk-symbolic.svg`
+- `data/io.github.isyourbrainfoss.Tikk.metainfo.xml.in`
+
+### sha256
+
+See the table below. These files are not in that table.
+
+### Off switch
+
+None.
+
+### Rollback
+
+Revert this commit. The previous icon is still in git history.
+
 ## 2026-12-02 — Radio rows instead of a clipped dropdown
 
 ### What

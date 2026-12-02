@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="8" y="8" width="112" height="112" rx="28" fill="#1d4a34"/>
-  <rect x="14" y="12" width="100" height="100" rx="24" fill="#2f6f4e"/>
-  <rect x="30" y="28" width="48" height="68" rx="8" fill="#f4efe4"/>
-  <rect x="38" y="40" width="26" height="6" rx="3" fill="#2f6f4e"/>
-  <rect x="38" y="54" width="32" height="6" rx="3" fill="#8fb59a"/>
-  <rect x="38" y="68" width="18" height="6" rx="3" fill="#8fb59a"/>
-  <path d="M62 62l16 18 32-36" fill="none" stroke="#f4efe4" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="bg" x1="20" y1="8" x2="112" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5EE0A8"/>
+      <stop offset="0.48" stop-color="#14A37A"/>
+      <stop offset="1" stop-color="#0C6E66"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <path d="M32 66 L54 90 L98 40" fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

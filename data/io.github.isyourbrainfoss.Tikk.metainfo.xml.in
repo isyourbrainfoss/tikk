@@ -36,8 +36,8 @@
     <control>touch</control>
   </supports>
   <branding>
-    <color type="primary" scheme_preference="light">#d7ecdf</color>
-    <color type="primary" scheme_preference="dark">#2f6f4e</color>
+    <color type="primary" scheme_preference="light">#d8f6ea</color>
+    <color type="primary" scheme_preference="dark">#0c6e66</color>
   </branding>
   <screenshots>
     <screenshot type="default">

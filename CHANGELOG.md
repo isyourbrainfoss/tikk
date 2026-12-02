@@ -2,6 +2,7 @@
 
 ## 0.3.0 — unreleased
 
+- The app icon is a green rounded square with one white check. The symbolic icon matches.
 - Sort by store and Move to account list the choices as radio rows. The dropdown popup was clipped on a phone.
 - Dragging an item next to another aisle no longer re-files it into that aisle. Order still changes. The category changes only from Set category.
 - One menu in the header. The list title stays whole at phone width. Synkroniser nå, accounts, stores, and settings are in that menu on the lists page and inside a list. The list actions (rename, show completed, sort by store, move to an account, delete) are in the same menu when a list is open, and still on each row in the sidebar.
