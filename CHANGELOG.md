@@ -3,6 +3,7 @@
 ## 0.2.0 — unreleased
 
 - Newly written iCalendar lines fold at 75 octets, on UTF-8 character boundaries (RFC 5545 §3.1).
+- `STATUS:CANCELLED` is closed, the same as a completed task, so it stays out of the open list.
 
 ## 0.1.0 — unreleased
 

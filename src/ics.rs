@@ -283,7 +283,7 @@ fn fields_of(comp: &Comp) -> TodoFields {
     let summary = prop_value(comp, "SUMMARY").unwrap_or("").to_string();
     let status = prop_value(comp, "STATUS").unwrap_or("").to_string();
     let raw_completed = prop_value(comp, "COMPLETED").map(str::to_string);
-    let completed = status.eq_ignore_ascii_case("COMPLETED") || raw_completed.is_some();
+    let completed = is_closed_status(&status) || raw_completed.is_some();
     let percent = prop_value(comp, "PERCENT-COMPLETE").and_then(|v| v.parse().ok());
     let parent_uid = comp
         .props
@@ -318,6 +318,12 @@ fn fields_of(comp: &Comp) -> TodoFields {
         raw_last_modified,
         raw_dtstamp,
     }
+}
+
+/// `COMPLETED` and `CANCELLED` are both closed. A cancelled task is not an
+/// open item sitting in the list.
+pub fn is_closed_status(status: &str) -> bool {
+    status.eq_ignore_ascii_case("COMPLETED") || status.eq_ignore_ascii_case("CANCELLED")
 }
 
 fn prop_value<'a>(comp: &'a Comp, name: &str) -> Option<&'a str> {
@@ -957,6 +963,20 @@ mod tests {
         let single = fixture("nextcloud-tasks.ics");
         let kept = tasks_from_resource(&single).unwrap();
         assert_eq!(kept, vec![single]);
+    }
+
+    #[test]
+    fn cancelled_status_is_closed() {
+        let raw = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:c@tikk\nSTATUS:CANCELLED\nSUMMARY:Old milk\nEND:VTODO\nEND:VCALENDAR\n";
+        let fields = first_todo(raw).unwrap();
+        assert!(fields.completed);
+        assert!(fields.status.eq_ignore_ascii_case("CANCELLED"));
+        let lower = raw.replace("CANCELLED", "cancelled");
+        assert!(first_todo(&lower).unwrap().completed);
+        let open = uncomplete(raw, NOW).unwrap();
+        let fields = first_todo(&open).unwrap();
+        assert!(!fields.completed);
+        assert!(fields.status.eq_ignore_ascii_case("NEEDS-ACTION"));
     }
 
     #[test]
