@@ -68,7 +68,7 @@ impl Window {
             glib::timeout_add_local(Duration::from_secs(3), move || {
                 if generation_slot.get() == generation {
                     if let Some(parts) = shell.borrow().as_ref() {
-                        parts.request_sync();
+                        parts.sync_if(sync::SyncReason::Edit);
                     }
                 }
                 glib::ControlFlow::Break
@@ -186,7 +186,7 @@ impl Window {
         let ui = parts.clone_handle();
         new_list.connect_clicked(move |_| ui.prompt_new_list());
         let ui = parts.clone_handle();
-        sync_button.connect_clicked(move |_| ui.request_sync());
+        sync_button.connect_clicked(move |_| ui.sync_if(sync::SyncReason::Button));
         let ui = parts.clone_handle();
         list_menu.connect_clicked(move |button| {
             if let Some(id) = ui.current_list() {
@@ -209,7 +209,7 @@ impl Window {
         parts.start_sync_timer();
         glib::timeout_add_local_once(Duration::from_secs(1), {
             let ui = parts.clone_handle();
-            move || ui.request_sync()
+            move || ui.sync_if(sync::SyncReason::Startup)
         });
 
         if std::env::var("TIKK_CAPTURE").is_ok() {
@@ -464,7 +464,7 @@ impl WindowParts {
         });
         if let Some(id) = id {
             self.reload_lists(Some(id));
-            self.request_sync();
+            self.sync_if(sync::SyncReason::Edit);
         }
     }
 
@@ -602,7 +602,7 @@ impl WindowParts {
                     let attached =
                         with_store(&ui.store, |db| db.attach_account(list_id, *account_id));
                     match attached {
-                        Ok(()) => ui.request_sync(),
+                        Ok(()) => ui.sync_if(sync::SyncReason::ListAttached),
                         Err(err) => ui.show_error(&err.to_string()),
                     }
                 }
@@ -630,11 +630,20 @@ impl WindowParts {
         accounts_ui::present(
             self.window.upcast_ref(),
             self.store.clone(),
-            Rc::new(move || {
+            Rc::new(move |reason| {
                 let selected = ui.current_list().or(ui.list_page.list_id());
                 ui.reload_lists(selected);
+                ui.sync_if(reason);
             }),
         );
+    }
+
+    fn sync_if(&self, reason: sync::SyncReason) {
+        // The stored interval arrives with the settings migration. Until then
+        // the timer is the only periodic path, and it is not manual.
+        if sync::should_sync(reason, 300) {
+            self.request_sync();
+        }
     }
 
     fn request_sync(&self) {
@@ -859,7 +868,7 @@ fn install_actions(window: &Window) {
 
     let ui = window.clone_handle();
     let sync_action = gio::SimpleAction::new("sync", None);
-    sync_action.connect_activate(move |_, _| ui.request_sync());
+    sync_action.connect_activate(move |_, _| ui.sync_if(sync::SyncReason::Button));
     window.window.add_action(&sync_action);
 }
 

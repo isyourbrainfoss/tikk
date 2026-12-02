@@ -10,10 +10,14 @@ use adw::prelude::*;
 
 use crate::accounts::{self, GoaAccount, GoaList};
 use crate::store::{AccountKind, Store};
-use crate::sync::server_base;
+use crate::sync::{self, server_base};
 use crate::ui::text;
 
-pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn Fn()>) {
+pub fn present(
+    parent: &gtk::Widget,
+    store: Arc<Mutex<Store>>,
+    on_change: Rc<dyn Fn(sync::SyncReason)>,
+) {
     let dialog = adw::PreferencesDialog::new();
     dialog.set_title(text::ACCOUNTS);
     let page = adw::PreferencesPage::new();
@@ -167,7 +171,7 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
                     with_store(&store, |db| {
                         let _ = db.delete_account(id);
                     });
-                    on_change();
+                    on_change(sync::SyncReason::AccountRemoved);
                     dialog.close();
                 }
             };
@@ -191,7 +195,7 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
 fn goa_row(
     account: &GoaAccount,
     store: &Arc<Mutex<Store>>,
-    on_change: &Rc<dyn Fn()>,
+    on_change: &Rc<dyn Fn(sync::SyncReason)>,
     dialog: &adw::PreferencesDialog,
 ) -> adw::ActionRow {
     let row = plain_row(&account.identity);
@@ -227,7 +231,7 @@ fn goa_row(
             )
         });
         if added.is_ok() {
-            on_change();
+            on_change(sync::SyncReason::AccountAdded);
             dialog.close();
         }
     });
@@ -237,7 +241,7 @@ fn goa_row(
 
 fn save_manual_account(
     store: &Arc<Mutex<Store>>,
-    on_change: &Rc<dyn Fn()>,
+    on_change: &Rc<dyn Fn(sync::SyncReason)>,
     dialog: &adw::PreferencesDialog,
     parent: &gtk::Widget,
     base: String,
@@ -265,7 +269,7 @@ fn save_manual_account(
         async move { accounts::store_password(id, &password_text).await },
         move |result| match result {
             Ok(()) => {
-                on_change();
+                on_change(sync::SyncReason::AccountAdded);
                 dialog.close();
             }
             Err(err) => {

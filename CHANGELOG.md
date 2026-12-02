@@ -2,6 +2,7 @@
 
 ## 0.3.0 — unreleased
 
+- Adding an account syncs immediately. That covers the Online Accounts "Bruk" button and a saved app password. Removing an account does not sync. Attaching a local list to an account still syncs, including when the timer is manual.
 - The whole interface is Norwegian Bokmål. Strings live in `src/ui/text.rs`. Menus, dialogs, toasts, the empty state, accounts, and stores use those strings. The desktop entry's generic name and comment are Norwegian too. The metainfo stays English.
 
 ## 0.2.0 — 2026-12-02

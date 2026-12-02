@@ -8,6 +8,8 @@ Passwords stay in memory for the request. They are not a column, not a settings 
 
 - About a second after the window opens.
 - The Sync button, and the Sync menu item.
+- As soon as an account is added, from Online Accounts or from a saved app password. Removing an account does not sync.
+- As soon as a local list is attached to an account.
 - Three seconds after a local edit. Another edit restarts the wait.
 - Every four minutes while the window is open.
 

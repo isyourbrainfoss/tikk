@@ -234,6 +234,36 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — Sync when an account is added
+
+### What
+
+The accounts dialog tells the window whether the user added or removed an account. Adding one, either with the Online Accounts "Bruk" button or by saving an app password, calls `request_sync` after the lists reload. Removing one only reloads. Attaching a local list still syncs. `sync::should_sync` is the rule, and it is unit tested: a new account syncs even when the interval is manual, and removing an account never does.
+
+### Why
+
+Sync used to run one second after startup and then every four minutes. The accounts dialog only reloaded the sidebar, so a Nextcloud account added from GNOME Online Accounts sat there with no lists until the next timer tick.
+
+### Files
+
+- `src/sync/policy.rs`
+- `src/sync/mod.rs`
+- `src/ui/accounts.rs`
+- `src/ui/window.rs`
+- `docs/sync.md`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+Do not add an account. `should_sync(AccountRemoved)` is always false.
+
+### Rollback
+
+Revert this commit. The dialog goes back to reloading without a sync.
+
 ## 2026-12-02 — Norwegian Bokmål in the shell
 
 ### What
@@ -280,13 +310,15 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/sync/caldav.rs` | `efb4f9de7a102a921f801b12a3e01981afdd512d869b623ade64e96649d542b0` |
 | `src/sync/engine.rs` | `f49f1f0ed48ac4a540595e592da0acbfb8c4b7104f4bf65d4e961437ffa94064` |
 | `src/sync/plan.rs` | `9f9343539949b095ccf2d22a514de59cffa9ccf34b5124f629839e3db76f05f1` |
+| `src/sync/policy.rs` | `7f37332968c4c7712fbff30e2523d975fddfd699297d33d0926b41237f74e1e5` |
+| `src/sync/mod.rs` | `d08e1f85e2a85fff2890f70e96e485cf3260b41f0374a7d332168948752c5a84` |
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
 | `src/ui/list_page.rs` | `632332f4c816cf0cf85f971a6ea974a230bc7a0272bbbfb2882c5ad07d2fafcc` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
-| `src/ui/window.rs` | `6515ec9e28b87b7713dd1db932f55b77eb94a43335af9fb503468e947dc4b50d` |
+| `src/ui/window.rs` | `3da06b170911b0b03a6ec9c8924e7ffb627ebe993cb93bdc8e7e3e9d9cfdb8db` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
 | `src/ui/text.rs` | `1a18522185564cbb6212a04b1a0b7833fc7b683856b4b2ccf1d256ca4183f4f7` |
-| `src/ui/accounts.rs` | `2cf32d08fedc52a60d66e1700e17e54ee31a8a94ecb771ada03e19987b20fddb` |
+| `src/ui/accounts.rs` | `a6ea7637e17f7486e2f0881dd6a9ef5fcc92a46e73073c8090d95b28d89a0409` |
 | `src/ui/stores_dialog.rs` | `d2aa12f2089dae9002fa15b43c45a9ca0114524f51f05cea6a16ce49741f00dd` |
 | `src/accounts/mod.rs` | `022a281bd7b6540e2920188aa2473aa96e4f5ad5d333b324d7b61444c53e2599` |
 | `src/accounts/goa.rs` | `45250b27d79ec28efb39e36ccc7737c0ec24f1ca694c4c75ff583f33dfae89b0` |
