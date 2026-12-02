@@ -17,7 +17,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::model::{self, FlatTask};
-use crate::scroll_anchor::{self, Anchor};
+use crate::scroll_anchor;
 use crate::store::{Store, Task};
 
 use super::done_section::DoneSection;
@@ -546,13 +546,11 @@ impl ListPage {
         let adj = self.scrolled.vadjustment();
         let value = adj.value();
         let upper = adj.upper();
-        let page = adj.page_size();
         let geoms = self.geoms();
-        let anchor = scroll_anchor::capture(&geoms, value, upper, page, skip);
+        let removed = scroll_anchor::removed_above(&geoms, value, skip);
+        let target = (value - removed).max(0.0);
         mutate();
-        // Hold the previous scroll range until the new layout is measured.
-        // The request is subtracted back out after the frame, so the spacer
-        // does not have to be read from the allocation.
+        // Hold the previous scroll range so a shorter list cannot clamp the value.
         let hold = upper.ceil();
         self.spacer.set_height_request(hold as i32);
         let page_ref = self.clone();
@@ -560,33 +558,27 @@ impl ListPage {
         self.scrolled.add_tick_callback(move |_, _| {
             let attempt = tries.get();
             tries.set(attempt.saturating_add(1));
-            let upper_now = page_ref.scrolled.vadjustment().upper();
+            let adj = page_ref.scrolled.vadjustment();
+            let upper_now = adj.upper();
             if hold > 0.0 && upper_now + 1.0 < hold && attempt < 8 {
                 return glib::ControlFlow::Continue;
             }
-            page_ref.restore(anchor, upper, value, hold);
+            // Once the hold is inside `upper`, the rows are the rest.
+            let natural = if upper_now + 1.0 >= hold {
+                (upper_now - hold).max(0.0)
+            } else {
+                upper_now
+            };
+            let wanted = scroll_anchor::spacer_height(natural, upper);
+            page_ref.spacer.set_height_request(wanted.ceil() as i32);
+            let page = adj.page_size();
+            let room = scroll_anchor::value_after_removal(target, 0.0, upper_now.max(upper), page);
+            if room + 0.5 < target {
+                adj.set_upper(target + page);
+            }
+            adj.set_value(target.min((adj.upper() - adj.page_size()).max(0.0)));
             glib::ControlFlow::Break
         });
-    }
-
-    fn restore(&self, anchor: Option<Anchor>, saved_upper: f64, previous: f64, hold: f64) {
-        let adj = self.scrolled.vadjustment();
-        let natural = (adj.upper() - hold).max(0.0);
-        let wanted = scroll_anchor::spacer_height(natural, saved_upper);
-        self.spacer.set_height_request(wanted.ceil() as i32);
-        let upper = natural + wanted;
-        let page = adj.page_size();
-        let geoms = self.geoms();
-        let value = if let Some(anchor) = anchor {
-            if let Some(row) = geoms.iter().find(|row| row.id == anchor.row_id) {
-                scroll_anchor::restored_value(&anchor, row.y, upper, page)
-            } else {
-                scroll_anchor::fallback_value(previous, upper, page)
-            }
-        } else {
-            scroll_anchor::fallback_value(previous, upper, page)
-        };
-        adj.set_value(value);
     }
 }
 
@@ -715,7 +707,9 @@ pub fn run_scroll_self_test() -> Result<(), String> {
     let during = page.testing_value();
     if (during - before).abs() > 1.0 {
         return Err(format!(
-            "scroll moved while the toast was up: {before} -> {during}"
+            "scroll moved while the toast was up: {before} -> {during} upper {} page {}",
+            page.testing_upper(),
+            page.scrolled.vadjustment().page_size()
         ));
     }
     page.testing_commit();

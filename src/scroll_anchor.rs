@@ -60,6 +60,23 @@ pub fn restored_value(anchor: &Anchor, new_row_y: f64, upper: f64, page_size: f6
     raw.clamp(0.0, max_value)
 }
 
+/// Height of skipped rows that sat fully above the viewport.
+///
+/// Those rows are the only ones whose removal should pull the viewport up.
+/// A rebuild reports fresh row bounds in the wrong place for a frame, so the
+/// shell restores this number instead of measuring the anchor again.
+pub fn removed_above(rows: &[RowGeom], value: f64, skip: &[i64]) -> f64 {
+    rows.iter()
+        .filter(|row| skip.contains(&row.id) && row.y + row.height <= value + 0.5)
+        .map(|row| row.height)
+        .sum()
+}
+
+/// Adjustment value after rows above the viewport have been removed.
+pub fn value_after_removal(previous: f64, removed_above: f64, upper: f64, page_size: f64) -> f64 {
+    fallback_value((previous - removed_above).max(0.0), upper, page_size)
+}
+
 /// Used when the anchor row itself disappeared.
 pub fn fallback_value(previous: f64, upper: f64, page_size: f64) -> f64 {
     let max_value = (upper - page_size).max(0.0);
@@ -136,6 +153,17 @@ mod tests {
         let anchor = capture(&sample(), 500.0, 2000.0, 700.0, &[]).unwrap();
         let restored = restored_value(&anchor, 448.0, 800.0, 700.0);
         assert!((restored - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn removal_above_the_viewport_pulls_the_value_up() {
+        let rows = sample();
+        assert_eq!(removed_above(&rows, 500.0, &[1]), 56.0);
+        assert_eq!(removed_above(&rows, 500.0, &[3]), 0.0);
+        let value = value_after_removal(500.0, 56.0, 1944.0, 700.0);
+        assert!((value - 444.0).abs() < 1e-9);
+        let same = value_after_removal(700.0, 0.0, 5330.0, 1288.0);
+        assert!((same - 700.0).abs() < 1e-9);
     }
 
     #[test]

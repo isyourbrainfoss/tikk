@@ -53,7 +53,9 @@ where
 
     let title = gtk::Label::new(Some(&spec.summary));
     title.add_css_class("task-title");
-    title.set_halign(gtk::Align::Start);
+    // Fill, not start: a wrapping label aligned to the start stays one
+    // character wide and the rest of the row is empty.
+    title.set_halign(gtk::Align::Fill);
     title.set_hexpand(true);
     title.set_wrap(true);
     title.set_wrap_mode(gtk::pango::WrapMode::WordChar);

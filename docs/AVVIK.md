@@ -90,7 +90,7 @@ Revert the list page. Stored tasks are unchanged by a toast that never committed
 
 ### What
 
-Before a check or a delete rebuilds the list, the shell records the first visible row and that row's distance from the top of the viewport. Rows that are about to leave the viewport are skipped, so the anchor is a row that stays. After the mutation, a bottom spacer's height request is the previous scroll upper bound, so the range cannot shrink on the next layout. On the next frame the natural height is `adjustment.upper - hold`, the spacer is reduced to the smallest height that keeps the old upper bound, and the adjustment is set so the anchor row sits where it sat.
+Before a check or a delete rebuilds the list, the shell records the adjustment value and the height of rows that sit fully above the viewport and are about to leave. A fresh `ListBox` reports `compute_bounds` in the wrong place for a frame (a row that was at y 650 came back at y −4), so the value is restored from those two numbers, not from a second measurement. A bottom spacer's height request is the previous scroll upper bound, so the range cannot shrink and clamp the value. The first visible row is still what `capture` would pick; the unit tests cover that choice and the removal arithmetic.
 
 The arithmetic is `src/scroll_anchor.rs` and has unit tests. GTK cannot run that check as `#[test]`, because cargo's test threads are not the GTK thread. `TIKK_SCROLL_TEST=1` runs it on the process main thread: 40 rows, scroll to 700, check the row at index 30 (below the fold), commit the toast, and require the adjustment and the first visible row to stay within 1 px. CI runs:
 
