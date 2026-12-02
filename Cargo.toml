@@ -1,0 +1,48 @@
+[package]
+name = "tikk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+description = "Adaptive GTK tasks and shopping lists"
+authors = ["Isyour Brainfoss"]
+repository = "https://github.com/isyourbrainfoss/tikk"
+
+[features]
+default = ["ui"]
+ui = ["dep:gtk", "dep:adw", "dep:zbus"]
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+icalendar = "0.17"
+uuid = { version = "1", features = ["v4"] }
+libdav = "0.11"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "webpki-tokio", "ring"] }
+http-body-util = "0.1"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["auth"] }
+http = "1"
+async-channel = "2"
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+zbus = { version = "5", optional = true }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_12"], optional = true }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_5"], optional = true }
+
+[[bin]]
+name = "tikk"
+path = "src/main.rs"
+required-features = ["ui"]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = 0
