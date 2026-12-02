@@ -582,7 +582,7 @@ fn capture_size() -> Option<(i32, i32)> {
 
 fn schedule_capture(window: &Window) {
     let ui = window.clone_handle();
-    glib::timeout_add_local_once(Duration::from_millis(600), move || {
+    glib::timeout_add_local_once(Duration::from_millis(300), move || {
         if let Ok(name) = std::env::var("TIKK_CAPTURE_LIST") {
             let lowered = name.to_ascii_lowercase();
             let wanted = match lowered.as_str() {
@@ -599,15 +599,55 @@ fn schedule_capture(window: &Window) {
                 ui.list_page.set_phone(true);
             }
         }
-        glib::timeout_add_local_once(Duration::from_millis(400), move || {
+        // A tiling compositor ignores the default size. Nudge it, then wait
+        // until the window actually matches TIKK_SIZE before writing the PNG.
+        nudge_tiling_wm();
+        let tries = Rc::new(Cell::new(0u8));
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let attempt = tries.get();
+            tries.set(attempt.saturating_add(1));
+            if let Some((want_w, want_h)) = capture_size() {
+                let width = ui.window.width();
+                let height = ui.window.height();
+                if (width - want_w).abs() > 4 || (height - want_h).abs() > 4 {
+                    if attempt < 40 {
+                        if attempt % 5 == 0 {
+                            nudge_tiling_wm();
+                        }
+                        return glib::ControlFlow::Continue;
+                    }
+                    eprintln!("tikk: capture size {width}x{height}, wanted {want_w}x{want_h}");
+                    std::process::exit(1);
+                }
+            }
             let path = std::env::var("TIKK_CAPTURE").unwrap_or_default();
             if let Err(err) = ui.capture(std::path::Path::new(&path)) {
                 eprintln!("tikk: capture failed: {err}");
                 std::process::exit(1);
             }
             ui.window.close();
+            glib::ControlFlow::Break
         });
     });
+}
+
+/// Sway tiles every client onto one rectangle, so `TIKK_SIZE` never appears.
+/// When `SWAYSOCK` is set, float this window and resize it. CI has no socket;
+/// Xvfb uses the default size and this is a no-op.
+fn nudge_tiling_wm() {
+    if std::env::var_os("SWAYSOCK").is_none() {
+        return;
+    }
+    let Some((width, height)) = capture_size() else {
+        return;
+    };
+    let _ = std::process::Command::new("swaymsg")
+        .arg(format!(
+            "[class=\"tikk\"] floating enable, border none, resize set {width} {height}"
+        ))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 fn with_store<T>(store: &Mutex<Store>, body: impl FnOnce(&Store) -> T) -> T {

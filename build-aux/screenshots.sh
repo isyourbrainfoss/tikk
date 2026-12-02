@@ -3,7 +3,8 @@
 # Renders the real GTK UI with the demo lists at phone and desktop sizes.
 # Run under a display larger than 1280x800, for example:
 #   xvfb-run -a -s "-screen 0 1920x1200x24" build-aux/screenshots.sh
-# This desk has no xvfb-run. CI runs the script.
+# This desk has no xvfb-run. Under Sway the app floats itself when SWAYSOCK
+# is set, because a tiled window ignores TIKK_SIZE. CI uses Xvfb.
 set -u
 cd "$(dirname "$0")/.."
 if [ ! -x target/debug/tikk ]; then

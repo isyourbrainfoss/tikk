@@ -6,7 +6,7 @@ The app id is `io.github.isyourbrainfoss.Tikk`. The binary is `tikk`. The develo
 
 A safety snapshot job on this desk also runs `git push origin mvp:main`. That fast-forward is what updated `main` and made GitHub mark pull request 1 merged. The workflow therefore also runs on a push to `mvp`, so a later fix still starts CI. This session's own pushes are `git push origin mvp` only.
 
-This app has not been run on a phone. GNOME Online Accounts has not been tried against a real session bus on a device. The Flatpak secret portal has not been tried inside a Flatpak. Meson and the screenshot harness were not run on this desk: `meson`, `ninja`, and `xvfb-run` are not installed, and installing packages needs a password that was not available. CI (Ubuntu) runs fmt, clippy, the unit tests, appstream and desktop-file validation, the GTK scroll self-test, and the screenshots. The PNG files in `screenshots/` are produced there and committed back.
+This app has not been run on a phone. GNOME Online Accounts has not been tried against a real session bus on a device. The Flatpak secret portal has not been tried inside a Flatpak. `meson`, `ninja`, and `xvfb-run` are not installed on this desk, and installing packages needs a password that was not available. The scroll self-test and the screenshots were run here on the existing display (`GDK_BACKEND=x11`). Sway tiles every window, so when `SWAYSOCK` is set the capture floats the Tikk window at `TIKK_SIZE` and exits if the size still does not match. CI runs the same binary under Xvfb, plus fmt, clippy, the unit tests, and appstream and desktop-file validation.
 
 `Cargo.toml` sets `rust-version = "1.85"` so dependency resolution stays conservative. The practical floor is Rust 1.95, because `oo7` 0.7.3 requires it. The desk compiler is rustc 1.100.1. The Flatpak build uses `org.freedesktop.Sdk.Extension.rust-stable` 26.08. Crates were kept on versions that compiler can build (`icalendar` 0.17.6, `gtk4` 0.10, `libadwaita` 0.8, `libdav` 0.11.2). If the SDK rejects a crate, pin an older release of that crate. Do not drop `oo7` 0.7 first.
 
@@ -60,6 +60,8 @@ Quick add: under 600 px (the split view is collapsed) the field is the bottom ba
 
 The default window is 800×600. `TIKK_SIZE=WIDTHxHEIGHT` overrides it for screenshots. Phosh sizes the window itself. The 600 px breakpoint collapses the sidebar.
 
+A task title is a wrapping label aligned to fill the row. Aligned to the start, that label keeps its minimum width, which with `WORD_CHAR` is one character, and the rest of the row is blank.
+
 ### Why
 
 Errands moves a checked row immediately, which jumps the list under the finger. Keeping the row until the toast ends, and not writing the database until then, means Undo does not sync a completion that the user rejected. A crash during the toast leaves the task open.
@@ -98,7 +100,7 @@ The arithmetic is `src/scroll_anchor.rs` and has unit tests. GTK cannot run that
 xvfb-run -a -s "-screen 0 1280x800x24" env GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none TIKK_SCROLL_TEST=1 target/debug/tikk
 ```
 
-It prints `scroll-test: ok`. This desk has no Xvfb, so that binary was not run here.
+It prints `scroll-test: ok`. On this desk the same binary was run without Xvfb, on the existing display, and printed `scroll-test: ok value=700 anchor=11`.
 
 Manual check, on a machine with a display:
 
@@ -184,11 +186,12 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/model.rs` | `f3eb6c0a1731fea569dc44eb611265e381369c73ea860c4128c25ea311cf58ba` |
 | `src/merge.rs` | `1863caf47d70dc0811610ee625e4fe10b1c816a5fc6cd4a5305149ebf8b18072` |
 | `src/store.rs` | `5389e1af15ab18b354d1994c397486539400b29e79a79492818a809c5c7d2416` |
-| `src/scroll_anchor.rs` | `e29029ba823817c085486d862d24da8f54722fb62f21b297035cdf7b22ad5636` |
+| `src/scroll_anchor.rs` | `ddcd6a710dd42d0bac2b77b097da6889dde65dae07f5473624af6dfd34660b8b` |
 | `src/sync/caldav.rs` | `efb4f9de7a102a921f801b12a3e01981afdd512d869b623ade64e96649d542b0` |
 | `src/sync/engine.rs` | `f49f1f0ed48ac4a540595e592da0acbfb8c4b7104f4bf65d4e961437ffa94064` |
 | `src/sync/plan.rs` | `9f9343539949b095ccf2d22a514de59cffa9ccf34b5124f629839e3db76f05f1` |
-| `src/ui/list_page.rs` | `7475f153b12650e3fcfb68215984cfa0b4c9c767a4b39ff8ce4c673c4a576fe6` |
-| `src/ui/window.rs` | `7b1e0ddf96dc45e3c4da7564c06b1a4b9df727a5d187fd82187cd23a5c11df2c` |
+| `src/ui/list_page.rs` | `da73df6b6c0d3d57dcb35094e1453fb2cfafd2d8a2c8a3fc9cfe83f76cc10ce0` |
+| `src/ui/task_row.rs` | `2328d1e79344f960b3d041034cf3ff967f20175d84bf0d8e75ef9dbfab505e55` |
+| `src/ui/window.rs` | `2b6d95ac19adc7b251de6f29f8f16b70a1ef1834d69a6b29387534c9f7da97d8` |
 | `src/accounts/goa.rs` | `45250b27d79ec28efb39e36ccc7737c0ec24f1ca694c4c75ff583f33dfae89b0` |
 | `src/accounts/secrets.rs` | `47550a728d935cf6e0ad91655302e94a77c7cad2ac6b49b9da2130fcf9d5aaed` |
