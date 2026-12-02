@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-02
 
 - Screenshots show the Norwegian shell, the single menu, the sync status, and the interval setting. The sync mark is a drawn arc, so a still image shows it, and it turns while a sync runs. If GTK will not report the menu's position, the shot places it under the menu button.
 - The app icon is a green rounded square with one white check. The symbolic icon matches.

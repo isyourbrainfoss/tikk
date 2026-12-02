@@ -70,12 +70,20 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.3.0" date="2026-12-02">
+      <description>
+        <p>
+          Norwegian interface, one header menu, and a visible sync status.
+          Adding an account syncs right away, and the sync interval is a setting.
+          New app icon.
+        </p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-02">
       <description>
         <p>
           Checked items hide, with undo, and the list keeps its scroll position.
           Tasks can be reordered by hand or sorted by a store layout.
-          This release is not tagged.
         </p>
       </description>
     </release>
