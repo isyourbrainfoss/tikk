@@ -9,14 +9,21 @@ pub fn seed_demo_if_empty(store: &Store) -> Result<(), StoreError> {
         return Ok(());
     }
     let shop = store.create_list("Handleliste", None)?;
-    store.create_task(shop, "Melk", None, Some(0))?;
-    store.create_task(shop, "Brød", None, Some(1))?;
-    let cheese = store.create_task(shop, "Ost", None, Some(2))?;
-    store.create_task(shop, "Gulost", Some(&cheese.uid), Some(0))?;
-    let brunost = store.create_task(shop, "Brunost", Some(&cheese.uid), Some(1))?;
-    store.set_completed(brunost.id, true)?;
-    let apples = store.create_task(shop, "Epler", None, Some(3))?;
+    store.set_store_name(shop, Some("Coop Mega"))?;
+    // Open items are already in Coop Mega walking order so a screenshot shows
+    // the aisle headings. Epler and Brunost are completed and stay hidden.
+    store.create_task(shop, "Banan", None, Some(0))?;
+    let apples = store.create_task(shop, "Epler", None, Some(10))?;
     store.set_completed(apples.id, true)?;
+    store.create_task(shop, "Surdeigsbrød med rugmel", None, Some(20))?;
+    store.create_task(shop, "Kjøttdeig", None, Some(30))?;
+    store.create_task(shop, "Melk", None, Some(40))?;
+    let cheese = store.create_task(shop, "Ost", None, Some(50))?;
+    store.create_task(shop, "Gulost", Some(&cheese.uid), Some(0))?;
+    let brunost = store.create_task(shop, "Brunost", Some(&cheese.uid), Some(10))?;
+    store.set_completed(brunost.id, true)?;
+    store.create_task(shop, "Oppvaskmiddel", None, Some(60))?;
+    store.create_task(shop, "Toalettpapir", None, Some(70))?;
 
     let work = store.create_list("Work", None)?;
     let ship = store.create_task(work, "Ship Tikk", None, Some(0))?;

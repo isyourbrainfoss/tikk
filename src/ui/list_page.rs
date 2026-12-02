@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Open tasks, nested subtasks, the Done section, and quick add.
+//! Open tasks, quick add, and the optional completed section.
 //!
-//! Checking a task is provisional until its toast ends. The row stays put,
-//! struck through, and is not written to SQLite, so an undo does not sync.
-//! When the toast is dismissed the task (and, for a parent, every incomplete
-//! descendant) is completed and moves into Done. The scroll anchor keeps the
-//! first visible row still, and a bottom spacer stops the scroll range from
-//! shrinking.
+//! Checking a task hides it at once. The database write waits until the undo
+//! toast ends, so a reload cannot commit or cancel that undo. The viewport
+//! does not follow focus, and the scroll value is restored only after layout
+//! has settled. The bottom spacer is not used to freeze an old upper bound.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -17,12 +15,14 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::model::{self, FlatTask};
+use crate::order;
 use crate::scroll_anchor;
 use crate::store::{Store, Task};
+use crate::stores::{self, Categorizer, SortInput};
 
-use super::done_section::DoneSection;
 use super::quick_add;
-use super::task_row::{self, RowSpec};
+use super::task_row::{self, RowActions, TaskRow};
+use super::text;
 
 struct Provisional {
     generation: u64,
@@ -32,7 +32,14 @@ struct Provisional {
 
 enum PendingKind {
     Complete { ids: Vec<i64> },
+    Advance { id: i64 },
     Delete { ids: Vec<i64> },
+    Sort { previous: Vec<(i64, Option<i64>)> },
+}
+
+struct LiveRow {
+    id: i64,
+    widgets: TaskRow,
 }
 
 struct State {
@@ -42,8 +49,10 @@ struct State {
     provisional: Option<Provisional>,
     generation: u64,
     overlay: adw::ToastOverlay,
+    toast: Option<adw::Toast>,
     on_edit: Rc<dyn Fn()>,
-    rows: Vec<(i64, gtk::ListBoxRow)>,
+    rows: Vec<LiveRow>,
+    show_completed: bool,
 }
 
 #[derive(Clone)]
@@ -53,7 +62,8 @@ pub struct ListPage {
     pub bottom_bar: gtk::Box,
     content: gtk::Box,
     open_list: gtk::ListBox,
-    done: DoneSection,
+    done_title: gtk::Label,
+    done_list: gtk::ListBox,
     spacer: gtk::Box,
     quick_top: gtk::Entry,
     quick_bottom: gtk::Entry,
@@ -70,19 +80,35 @@ impl ListPage {
         let open_list = gtk::ListBox::new();
         open_list.set_selection_mode(gtk::SelectionMode::None);
         open_list.add_css_class("boxed-list");
-        let done = DoneSection::new();
+        open_list.set_can_focus(true);
+        let done_title = gtk::Label::new(Some(text::COMPLETED_SECTION));
+        done_title.add_css_class("heading");
+        done_title.set_halign(gtk::Align::Start);
+        done_title.set_margin_top(18);
+        done_title.set_margin_bottom(6);
+        done_title.set_margin_start(12);
+        done_title.set_visible(false);
+        let done_list = gtk::ListBox::new();
+        done_list.set_selection_mode(gtk::SelectionMode::None);
+        done_list.add_css_class("boxed-list");
+        done_list.set_visible(false);
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_height_request(0);
         content.append(&open_list);
-        content.append(&done.root);
+        content.append(&done_title);
+        content.append(&done_list);
         content.append(&spacer);
 
+        let viewport = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        viewport.set_scroll_to_focus(false);
+        viewport.set_child(Some(&content));
         let scrolled = gtk::ScrolledWindow::new();
         scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scrolled.set_vexpand(true);
-        scrolled.set_child(Some(&content));
+        scrolled.set_child(Some(&viewport));
 
-        let quick_top = quick_add::entry("Add a task");
-        let quick_bottom = quick_add::entry("Add a task");
+        let quick_top = quick_add::entry(text::ADD_TASK);
+        let quick_bottom = quick_add::entry(text::ADD_TASK);
         let top_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         top_bar.append(&quick_top);
         let bottom_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -95,7 +121,8 @@ impl ListPage {
             bottom_bar,
             content,
             open_list,
-            done,
+            done_title,
+            done_list,
             spacer,
             quick_top,
             quick_bottom,
@@ -106,8 +133,10 @@ impl ListPage {
                 provisional: None,
                 generation: 0,
                 overlay: overlay.clone(),
+                toast: None,
                 on_edit,
                 rows: Vec::new(),
+                show_completed: false,
             })),
         };
         let created = page.clone();
@@ -124,10 +153,86 @@ impl ListPage {
         self.bottom_bar.set_visible(phone);
     }
 
+    pub fn list_id(&self) -> Option<i64> {
+        self.state.borrow().list_id
+    }
+
+    pub fn show_completed(&self) -> bool {
+        self.state.borrow().show_completed
+    }
+
+    /// Same list keeps a pending undo. A different list commits it.
     pub fn show_list(&self, list_id: Option<i64>) {
+        let same = self.state.borrow().list_id == list_id;
+        if !same {
+            self.finish_pending(false);
+            self.state.borrow_mut().list_id = list_id;
+            self.load_flags();
+            self.rebuild();
+            return;
+        }
+        self.refresh_keeping_pending();
+    }
+
+    /// Sync and other background reloads. Does not commit or cancel an undo.
+    pub fn refresh_keeping_pending(&self) {
+        self.load_flags();
+        self.rebuild_preserving();
+    }
+
+    pub fn set_show_completed(&self, show: bool) {
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let _ = with_store(&store, |db| db.set_show_completed(list_id, show));
+        self.state.borrow_mut().show_completed = show;
+        self.rebuild_preserving();
+    }
+
+    pub fn sort_by_store(&self, store_name: &str) {
         self.finish_pending(false);
-        self.state.borrow_mut().list_id = list_id;
-        self.rebuild();
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let planned = with_store(&store, |db| -> Result<_, String> {
+            let layout = db
+                .layout_by_name(store_name)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("no store named {store_name}"))?;
+            let tasks = db.tasks(list_id).map_err(|err| err.to_string())?;
+            let learned = db.learned_categories().map_err(|err| err.to_string())?;
+            let inputs = top_level_inputs(&tasks);
+            let previous: Vec<(i64, Option<i64>)> = inputs
+                .iter()
+                .map(|item| (item.id, item.sort_order))
+                .collect();
+            let changes = stores::plan_store_sort(&inputs, &layout, &learned);
+            for (id, order) in &changes {
+                db.set_sort_order(*id, *order)
+                    .map_err(|err| err.to_string())?;
+            }
+            db.set_store_name(list_id, Some(layout.name.as_str()))
+                .map_err(|err| err.to_string())?;
+            Ok((changes.len(), previous, layout.name))
+        });
+        let Ok((count, previous, name)) = planned else {
+            return;
+        };
+        self.rebuild_preserving();
+        if count == 0 {
+            self.toast_note(&text::already_sorted(&name));
+            return;
+        }
+        let undo = Rc::new(Cell::new(false));
+        let generation = self.bump();
+        self.state.borrow_mut().provisional = Some(Provisional {
+            generation,
+            kind: PendingKind::Sort { previous },
+            undo: undo.clone(),
+        });
+        self.toast(&text::sorted(&name), undo, generation);
     }
 
     pub fn testing_value(&self) -> f64 {
@@ -149,12 +254,77 @@ impl ListPage {
             .map(|anchor| anchor.row_id)
     }
 
-    pub fn testing_check(&self, id: i64) {
-        self.begin_complete(id);
+    pub fn testing_title_width(&self, id: i64) -> i32 {
+        self.state
+            .borrow()
+            .rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.widgets.title.width())
+            .unwrap_or(0)
+    }
+
+    /// Keyboard focus on the checkbox, then activate it the way a click does.
+    pub fn testing_focus_and_activate(&self, id: i64) -> Result<(), String> {
+        let check = self
+            .state
+            .borrow()
+            .rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.widgets.check.clone())
+            .ok_or_else(|| format!("no row {id}"))?;
+        if !check.grab_focus() {
+            return Err("checkbox did not take keyboard focus".into());
+        }
+        if !check.activate() {
+            return Err("checkbox did not activate".into());
+        }
+        Ok(())
+    }
+
+    pub fn testing_child_revealed(&self, id: i64) -> Option<bool> {
+        self.state
+            .borrow()
+            .rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| {
+                row.widgets.revealer.reveals_child() && row.widgets.revealer.is_child_revealed()
+            })
+    }
+
+    pub fn testing_undo(&self) {
+        let toast = self.state.borrow().toast.clone();
+        if let Some(provisional) = self.state.borrow().provisional.as_ref() {
+            provisional.undo.set(true);
+        }
+        if let Some(toast) = toast {
+            toast.dismiss();
+        } else {
+            self.finish_pending(true);
+        }
     }
 
     pub fn testing_commit(&self) {
-        self.finish_pending(false);
+        let toast = self.state.borrow().toast.clone();
+        if let Some(toast) = toast {
+            toast.dismiss();
+        } else {
+            self.finish_pending(false);
+        }
+    }
+
+    /// A sync reload: keep the pending undo and the scroll position.
+    pub fn testing_external_refresh(&self) {
+        self.refresh_keeping_pending();
+    }
+
+    pub fn testing_task_completed(&self, id: i64) -> bool {
+        let store = self.state.borrow().store.clone();
+        with_store(&store, |db| {
+            db.task(id).ok().is_some_and(|task| task_closed(&task))
+        })
     }
 
     fn add_from(&self, entry: &gtk::Entry) {
@@ -162,8 +332,7 @@ impl ListPage {
         if text.is_empty() {
             return;
         }
-        let list_id = self.state.borrow().list_id;
-        let Some(list_id) = list_id else {
+        let Some(list_id) = self.list_id() else {
             return;
         };
         let store = self.state.borrow().store.clone();
@@ -181,57 +350,103 @@ impl ListPage {
         let Some(order) = order else {
             return;
         };
-        let added = with_store(&store, |db| {
+        if with_store(&store, |db| {
             db.create_task(list_id, &text, None, Some(order))
-        });
-        if added.is_err() {
+        })
+        .is_err()
+        {
             return;
         }
         entry.set_text("");
         entry.grab_focus();
-        self.rebuild();
+        self.rebuild_preserving();
         (self.state.borrow().on_edit)();
     }
 
-    fn begin_complete(&self, id: i64) {
+    fn begin_check(&self, id: i64) {
         self.finish_pending(false);
+        let store = self.state.borrow().store.clone();
+        let task = with_store(&store, |db| db.task(id).ok());
+        let Some(task) = task else {
+            return;
+        };
+        if task_closed(&task) {
+            return;
+        }
+        let now = crate::ics::stamp_now();
+        let preview = crate::ics::finish(&task.raw_ics, &now);
+        if let Ok(preview) = preview.as_ref()
+            && preview.advanced
+        {
+            let when = preview.next_label.clone().unwrap_or_default();
+            self.begin_advance(id, &task.summary, &when);
+            return;
+        }
+        let unsupported = preview.is_ok_and(|preview| preview.unsupported_repeat);
         let ids = self.closure_of(id, false);
         if ids.is_empty() {
             return;
         }
+        self.focus_neighbor(&ids);
+        for id in &ids {
+            self.hide_row(*id, true);
+        }
+        self.hold_anchor(&ids);
         let undo = Rc::new(Cell::new(false));
         let generation = self.bump();
-        let page = self.clone();
-        // The row stays in place, but the list is rebuilt, so restore the scroll.
-        self.preserve(&[], || {
-            page.state.borrow_mut().provisional = Some(Provisional {
-                generation,
-                kind: PendingKind::Complete { ids: ids.clone() },
-                undo: undo.clone(),
-            });
-            page.rebuild();
+        self.state.borrow_mut().provisional = Some(Provisional {
+            generation,
+            kind: PendingKind::Complete { ids },
+            undo: undo.clone(),
         });
-        self.toast("Completed", "Undo", undo, generation);
+        let title = if unsupported {
+            text::done_repeat_kept(&task.summary)
+        } else {
+            text::done(&task.summary)
+        };
+        self.toast(&title, undo, generation);
+    }
+
+    fn begin_advance(&self, id: i64, name: &str, when: &str) {
+        self.with_row(id, |row| row.set_checked_silently(false));
+        let undo = Rc::new(Cell::new(false));
+        let generation = self.bump();
+        self.state.borrow_mut().provisional = Some(Provisional {
+            generation,
+            kind: PendingKind::Advance { id },
+            undo: undo.clone(),
+        });
+        self.toast(&text::next_occurrence(name, when), undo, generation);
     }
 
     fn begin_delete(&self, id: i64) {
         self.finish_pending(false);
+        let name = {
+            let store = self.state.borrow().store.clone();
+            with_store(&store, |db| {
+                db.task(id)
+                    .ok()
+                    .map(|task| task.summary)
+                    .unwrap_or_default()
+            })
+        };
         let ids = self.closure_of(id, true);
         if ids.is_empty() {
             return;
         }
+        self.focus_neighbor(&ids);
+        for id in &ids {
+            self.hide_row(*id, false);
+        }
+        self.hold_anchor(&ids);
         let undo = Rc::new(Cell::new(false));
         let generation = self.bump();
-        let page = self.clone();
-        self.preserve(&ids, || {
-            page.state.borrow_mut().provisional = Some(Provisional {
-                generation,
-                kind: PendingKind::Delete { ids: ids.clone() },
-                undo: undo.clone(),
-            });
-            page.rebuild();
+        self.state.borrow_mut().provisional = Some(Provisional {
+            generation,
+            kind: PendingKind::Delete { ids },
+            undo: undo.clone(),
         });
-        self.toast("Deleted", "Undo", undo, generation);
+        self.toast(&text::deleted(&name), undo, generation);
     }
 
     fn bump(&self) -> u64 {
@@ -240,9 +455,11 @@ impl ListPage {
         state.generation
     }
 
-    fn toast(&self, title: &str, button: &str, undo: Rc<Cell<bool>>, generation: u64) {
+    fn toast(&self, title: &str, undo: Rc<Cell<bool>>, generation: u64) {
+        self.dismiss_toast_widget();
         let toast = adw::Toast::new(title);
-        toast.set_button_label(Some(button));
+        toast.set_use_markup(false);
+        toast.set_button_label(Some(text::UNDO));
         toast.set_timeout(5);
         let undo_click = undo.clone();
         toast.connect_button_clicked(move |_| undo_click.set(true));
@@ -251,7 +468,23 @@ impl ListPage {
             let undone = undo.get();
             page.finish_generation(generation, undone);
         });
-        self.state.borrow().overlay.add_toast(toast);
+        self.state.borrow().overlay.add_toast(toast.clone());
+        self.state.borrow_mut().toast = Some(toast);
+    }
+
+    fn toast_note(&self, title: &str) {
+        self.dismiss_toast_widget();
+        let toast = adw::Toast::new(title);
+        toast.set_use_markup(false);
+        toast.set_timeout(3);
+        self.state.borrow().overlay.add_toast(toast.clone());
+        self.state.borrow_mut().toast = Some(toast);
+    }
+
+    fn dismiss_toast_widget(&self) {
+        if let Some(toast) = self.state.borrow_mut().toast.take() {
+            toast.dismiss();
+        }
     }
 
     fn finish_pending(&self, undo: bool) {
@@ -278,22 +511,29 @@ impl ListPage {
             return;
         };
         if undo {
-            self.rebuild();
+            if let PendingKind::Sort { previous } = pending.kind {
+                self.restore_orders(&previous);
+            }
+            self.rebuild_preserving();
             return;
         }
         let store = self.state.borrow().store.clone();
         let on_edit = self.state.borrow().on_edit.clone();
         match pending.kind {
             PendingKind::Complete { ids } => {
-                let page = self.clone();
-                self.preserve(&ids, || {
-                    with_store(&store, |db| {
-                        for id in &ids {
-                            let _ = db.set_completed(*id, true);
-                        }
-                    });
-                    page.rebuild();
+                with_store(&store, |db| {
+                    for id in &ids {
+                        let _ = db.set_completed(*id, true);
+                    }
                 });
+                self.rebuild_preserving();
+                on_edit();
+            }
+            PendingKind::Advance { id } => {
+                with_store(&store, |db| {
+                    let _ = db.set_completed(id, true);
+                });
+                self.rebuild_preserving();
                 on_edit();
             }
             PendingKind::Delete { ids } => {
@@ -315,24 +555,37 @@ impl ListPage {
                         }
                     }
                 });
-                self.rebuild();
+                self.rebuild_preserving();
                 on_edit();
             }
+            PendingKind::Sort { .. } => on_edit(),
         }
     }
 
-    /// `include_done` so deleting a parent also deletes completed children.
+    fn restore_orders(&self, previous: &[(i64, Option<i64>)]) {
+        let store = self.state.borrow().store.clone();
+        with_store(&store, |db| {
+            for (id, order) in previous {
+                let Some(order) = order else {
+                    continue;
+                };
+                let current = db.task(*id).ok().and_then(|task| task.sort_order);
+                if current != Some(*order) {
+                    let _ = db.set_sort_order(*id, *order);
+                }
+            }
+        });
+    }
+
     fn closure_of(&self, id: i64, include_done: bool) -> Vec<i64> {
-        let state = self.state.borrow();
-        let Some(list_id) = state.list_id else {
+        let Some(list_id) = self.list_id() else {
             return Vec::new();
         };
-        let tasks = with_store(&state.store, |db| db.tasks(list_id).unwrap_or_default());
-        let hidden = hidden_ids(&state.provisional);
+        let store = self.state.borrow().store.clone();
+        let tasks = with_store(&store, |db| db.tasks(list_id).unwrap_or_default());
         let pool: Vec<FlatTask> = tasks
             .iter()
-            .filter(|task| !hidden.contains(&task.id))
-            .filter(|task| include_done || !task.completed)
+            .filter(|task| include_done || !task_closed(task))
             .map(flat)
             .collect();
         let tree = model::build_tree(&pool);
@@ -343,43 +596,52 @@ impl ListPage {
         ids
     }
 
+    fn load_flags(&self) {
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let show = with_store(&store, |db| {
+            db.list(list_id)
+                .ok()
+                .is_some_and(|list| list.show_completed)
+        });
+        self.state.borrow_mut().show_completed = show;
+    }
+
+    fn rebuild_preserving(&self) {
+        self.preserve_value(&[], || {});
+        self.rebuild();
+    }
+
     fn rebuild(&self) {
-        let state = self.state.borrow();
-        let Some(list_id) = state.list_id else {
-            drop(state);
+        let Some(list_id) = self.list_id() else {
             self.clear_rows();
             return;
         };
-        let tasks = with_store(&state.store, |db| db.tasks(list_id).unwrap_or_default());
-        let hidden = hidden_ids(&state.provisional);
-        let strike = match &state.provisional {
-            Some(Provisional {
-                kind: PendingKind::Complete { ids },
-                ..
-            }) => ids.iter().copied().collect::<HashSet<_>>(),
-            _ => HashSet::new(),
-        };
-        let collapsed = state.collapsed.clone();
-        drop(state);
+        let store = self.state.borrow().store.clone();
+        let tasks = with_store(&store, |db| db.tasks(list_id).unwrap_or_default());
+        let show_completed = self.state.borrow().show_completed;
+        let collapsed = self.state.borrow().collapsed.clone();
+        let (hidden, strike) = pending_sets(&self.state.borrow().provisional);
 
-        let visible: Vec<&Task> = tasks
+        let open_flat: Vec<FlatTask> = tasks
             .iter()
-            .filter(|task| !hidden.contains(&task.id))
+            .filter(|task| !task_closed(task) && !hidden.contains(&task.id))
+            .map(flat)
             .collect();
-        let open_flat: Vec<FlatTask> = visible
-            .iter()
-            .filter(|task| !task.completed)
-            .map(|task| flat(task))
-            .collect();
-        let done_flat: Vec<FlatTask> = visible
-            .iter()
-            .filter(|task| task.completed)
-            .map(|task| flat(task))
-            .collect();
+        let done_flat: Vec<FlatTask> = if show_completed {
+            tasks
+                .iter()
+                .filter(|task| task_closed(task) && !hidden.contains(&task.id))
+                .map(flat)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let open_nodes = model::build_tree(&open_flat);
         let done_nodes = model::build_tree(&done_flat);
         let by_id: HashMap<i64, &Task> = tasks.iter().map(|task| (task.id, task)).collect();
-
         let mut open_rows = Vec::new();
         flatten(
             &open_nodes,
@@ -401,68 +663,112 @@ impl ListPage {
             &mut done_rows,
         );
 
+        let labels = with_store(&store, |db| aisle_labels(db, list_id, &open_rows));
+        self.park_focus();
         self.clear_rows();
         let mut kept = Vec::new();
+        let mut previous_aisle: Option<String> = None;
         for spec in &open_rows {
-            let row = self.make_row(spec);
-            self.open_list.append(&row);
-            kept.push((spec.id, row));
+            if spec.depth == 0
+                && let Some(aisle) = labels.get(&spec.id)
+                && previous_aisle.as_deref() != Some(aisle.as_str())
+            {
+                self.open_list.append(&section_row(aisle));
+                previous_aisle = Some(aisle.clone());
+            }
+            let widgets = self.make_row(spec);
+            self.open_list.append(&widgets.row);
+            kept.push(LiveRow {
+                id: spec.id,
+                widgets,
+            });
         }
-        self.done.clear();
-        self.done.set_count(done_rows.len());
+        let show_done = !done_rows.is_empty();
+        self.done_title.set_visible(show_done);
+        self.done_list.set_visible(show_done);
         for spec in &done_rows {
-            let row = self.make_row(spec);
-            self.done.list.append(&row);
-            kept.push((spec.id, row));
+            let widgets = self.make_row(spec);
+            self.done_list.append(&widgets.row);
+            kept.push(LiveRow {
+                id: spec.id,
+                widgets,
+            });
         }
         self.state.borrow_mut().rows = kept;
     }
 
-    fn make_row(&self, spec: &Shown) -> gtk::ListBoxRow {
-        let spec = RowSpec {
-            id: spec.id,
-            depth: spec.depth,
-            summary: spec.summary.clone(),
-            strike: spec.strike,
-            checked: spec.checked,
-            has_children: spec.has_children,
-            expanded: spec.expanded,
-        };
+    fn make_row(&self, spec: &Shown) -> TaskRow {
         let page = self.clone();
         let id = spec.id;
-        let on_toggle = move |active: bool| page.on_toggle(id, active);
+        let toggle: Rc<dyn Fn(bool)> = Rc::new(move |active| page.on_toggle(id, active));
         let page = self.clone();
-        let on_expand = move || page.toggle_expand(id);
+        let expand: Rc<dyn Fn()> = Rc::new(move || page.toggle_expand(id));
         let page = self.clone();
-        let on_subtask = move |summary: String| page.add_subtask(id, &summary);
+        let subtask: Rc<dyn Fn(String)> = Rc::new(move |summary| page.add_subtask(id, &summary));
         let page = self.clone();
-        let on_delete = move || page.begin_delete(id);
-        task_row::row(&spec, on_toggle, on_expand, on_subtask, on_delete)
+        let delete: Rc<dyn Fn()> = Rc::new(move || page.begin_delete(id));
+        let page = self.clone();
+        let rename: Rc<dyn Fn()> = Rc::new(move || page.prompt_rename_task(id));
+        let page = self.clone();
+        let move_by: Rc<dyn Fn(isize)> = Rc::new(move |delta| page.move_task(id, delta));
+        let page = self.clone();
+        let category: Rc<dyn Fn()> = Rc::new(move || page.prompt_category(id));
+        let widgets = task_row::TaskRow::new(
+            &task_row::RowSpec {
+                id: spec.id,
+                depth: spec.depth,
+                summary: spec.summary.clone(),
+                strike: spec.strike,
+                checked: spec.checked,
+                has_children: spec.has_children,
+                expanded: spec.expanded,
+            },
+            RowActions {
+                toggle,
+                expand,
+                subtask,
+                delete,
+                rename,
+                move_by,
+                category,
+            },
+        );
+        let page = self.clone();
+        let target = spec.id;
+        let row_for_height = widgets.row.clone();
+        let drop = gtk::DropTarget::new(i64::static_type(), gtk::gdk::DragAction::MOVE);
+        drop.connect_drop(move |_target, value, _x, y| {
+            let Ok(source) = value.get::<i64>() else {
+                return false;
+            };
+            let height = f64::from(row_for_height.height()).max(1.0);
+            page.handle_drop(source, target, y, height);
+            true
+        });
+        widgets.row.add_controller(drop);
+        widgets
     }
 
     fn on_toggle(&self, id: i64, active: bool) {
-        let completed = {
-            let state = self.state.borrow();
-            if state.list_id.is_none() {
-                return;
-            }
-            with_store(&state.store, |db| {
-                db.task(id).ok().is_some_and(|task| task.completed)
+        let stored_closed = {
+            let store = self.state.borrow().store.clone();
+            with_store(&store, |db| {
+                db.task(id).ok().is_some_and(|task| task_closed(&task))
             })
         };
-        if completed {
+        if stored_closed {
             if !active {
                 let store = self.state.borrow().store.clone();
                 with_store(&store, |db| {
                     let _ = db.set_completed(id, false);
                 });
-                self.rebuild();
+                self.rebuild_preserving();
                 (self.state.borrow().on_edit)();
             }
             return;
         }
         if active {
-            self.begin_complete(id);
+            self.begin_check(id);
         } else if self.provisional_has(id) {
             if let Some(pending) = self.state.borrow_mut().provisional.as_mut() {
                 pending.undo.set(true);
@@ -477,6 +783,10 @@ impl ListPage {
                 kind: PendingKind::Complete { ids },
                 ..
             }) => ids.contains(&id),
+            Some(Provisional {
+                kind: PendingKind::Advance { id: pending },
+                ..
+            }) => *pending == id,
             _ => false,
         }
     }
@@ -487,16 +797,14 @@ impl ListPage {
             state.collapsed.remove(&id);
         }
         drop(state);
-        self.rebuild();
+        self.rebuild_preserving();
     }
 
     fn add_subtask(&self, parent_id: i64, summary: &str) {
-        let state = self.state.borrow();
-        let Some(list_id) = state.list_id else {
+        let Some(list_id) = self.list_id() else {
             return;
         };
-        let store = state.store.clone();
-        drop(state);
+        let store = self.state.borrow().store.clone();
         let created = with_store(&store, |db| {
             let parent = db.task(parent_id).ok()?;
             let order = db
@@ -513,16 +821,327 @@ impl ListPage {
         });
         if created.is_some() {
             self.state.borrow_mut().collapsed.remove(&parent_id);
-            self.rebuild();
+            self.rebuild_preserving();
             (self.state.borrow().on_edit)();
         }
+    }
+
+    fn move_task(&self, id: i64, delta: isize) {
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let changed = with_store(&store, |db| -> Vec<(i64, i64)> {
+            let Ok(tasks) = db.tasks(list_id) else {
+                return Vec::new();
+            };
+            let Some(task) = tasks.iter().find(|task| task.id == id) else {
+                return Vec::new();
+            };
+            let siblings = sibling_ids(&tasks, task.parent_uid.as_deref(), task_closed(task));
+            let Some(index) = siblings.iter().position(|item| *item == id) else {
+                return Vec::new();
+            };
+            let target = index as isize + delta;
+            if target < 0 || target >= siblings.len() as isize {
+                return Vec::new();
+            }
+            let current = orders_of(&tasks);
+            order::orders_after_move(&siblings, &current, id, target as usize)
+        });
+        if changed.is_empty() {
+            return;
+        }
+        self.write_orders(&changed);
+        self.rebuild_preserving();
+        (self.state.borrow().on_edit)();
+    }
+
+    fn handle_drop(&self, source: i64, target: i64, y: f64, height: f64) {
+        if source == target {
+            return;
+        }
+        let zone = if y < height * 0.28 {
+            DropZone::Before
+        } else if y > height * 0.72 {
+            DropZone::After
+        } else {
+            DropZone::Into
+        };
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let applied = with_store(&store, |db| -> Result<(), ()> {
+            let tasks = db.tasks(list_id).map_err(|_| ())?;
+            let source_task = tasks
+                .iter()
+                .find(|task| task.id == source)
+                .ok_or(())?
+                .clone();
+            let target_task = tasks
+                .iter()
+                .find(|task| task.id == target)
+                .ok_or(())?
+                .clone();
+            if zone == DropZone::Into && is_ancestor(&tasks, source_task.uid.as_str(), &target_task)
+            {
+                return Err(());
+            }
+            let new_parent = if zone == DropZone::Into {
+                Some(target_task.uid.clone())
+            } else {
+                target_task.parent_uid.clone()
+            };
+            if new_parent.as_deref() != source_task.parent_uid.as_deref() {
+                db.set_parent(source, new_parent.as_deref())
+                    .map_err(|_| ())?;
+            }
+            let tasks = db.tasks(list_id).map_err(|_| ())?;
+            let source_task = tasks
+                .iter()
+                .find(|task| task.id == source)
+                .ok_or(())?
+                .clone();
+            let mut siblings = sibling_ids(
+                &tasks,
+                source_task.parent_uid.as_deref(),
+                task_closed(&source_task),
+            );
+            siblings.retain(|id| *id != source);
+            let index = if zone == DropZone::Into {
+                siblings.len()
+            } else {
+                let target_at = siblings
+                    .iter()
+                    .position(|id| *id == target)
+                    .unwrap_or(siblings.len());
+                if zone == DropZone::After {
+                    target_at + 1
+                } else {
+                    target_at
+                }
+            };
+            let current = orders_of(&tasks);
+            let changes = order::orders_after_move(&siblings, &current, source, index);
+            for (id, sort) in changes {
+                db.set_sort_order(id, sort).map_err(|_| ())?;
+            }
+            if let Some(name) = db.list(list_id).ok().and_then(|list| list.store_name)
+                && zone != DropZone::Into
+                && let Some(layout) = db.layout_by_name(&name).ok().flatten()
+            {
+                let learned = db.learned_categories().unwrap_or_default();
+                let chain = stores::ChainCategorizer {
+                    learned,
+                    keywords: stores::KeywordCategorizer,
+                };
+                let items = [stores::ItemText {
+                    text: target_task.summary.clone(),
+                }];
+                if let Some(category) = chain
+                    .categorize(&items, &layout)
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    && let Some(aisle) = layout.categories.get(category.0)
+                {
+                    let _ = db.learn_category(&source_task.summary, &aisle.slug);
+                }
+            }
+            Ok(())
+        });
+        if applied.is_ok() {
+            self.rebuild_preserving();
+            (self.state.borrow().on_edit)();
+        }
+    }
+
+    fn write_orders(&self, changes: &[(i64, i64)]) {
+        let store = self.state.borrow().store.clone();
+        with_store(&store, |db| {
+            for (id, order) in changes {
+                let _ = db.set_sort_order(*id, *order);
+            }
+        });
+    }
+
+    fn prompt_rename_task(&self, id: i64) {
+        let store = self.state.borrow().store.clone();
+        let Some(summary) = with_store(&store, |db| db.task(id).ok().map(|task| task.summary))
+        else {
+            return;
+        };
+        let entry = gtk::Entry::new();
+        entry.set_text(&summary);
+        let dialog = adw::AlertDialog::new(Some(text::RENAME), None);
+        dialog.set_extra_child(Some(&entry));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("rename", text::RENAME);
+        dialog.set_default_response(Some("rename"));
+        let page = self.clone();
+        let entry_for_dialog = entry.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            if response == "rename" {
+                let name = entry_for_dialog.text().trim().to_string();
+                if !name.is_empty() {
+                    let store = page.state.borrow().store.clone();
+                    with_store(&store, |db| {
+                        let _ = db.set_summary(id, &name);
+                    });
+                    page.rebuild_preserving();
+                    (page.state.borrow().on_edit)();
+                }
+            }
+            dialog.close();
+        });
+        if let Some(root) = self.scrolled.root() {
+            dialog.present(Some(&root));
+        }
+        entry.grab_focus();
+    }
+
+    fn prompt_category(&self, id: i64) {
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let (summary, layouts, current) = with_store(&store, |db| {
+            let summary = db
+                .task(id)
+                .ok()
+                .map(|task| task.summary)
+                .unwrap_or_default();
+            let layouts = db.layouts().unwrap_or_default();
+            let current = db.list(list_id).ok().and_then(|list| list.store_name);
+            (summary, layouts, current)
+        });
+        if layouts.is_empty() {
+            return;
+        }
+        let names: Vec<String> = layouts.iter().map(|layout| layout.name.clone()).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dropdown = gtk::DropDown::from_strings(&name_refs);
+        if let Some(current) = current.as_ref()
+            && let Some(index) = names.iter().position(|name| name == current)
+        {
+            dropdown.set_selected(index as u32);
+        }
+        let aisle_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let dialog = adw::AlertDialog::new(Some(text::SET_CATEGORY), Some(&summary));
+        let layouts_for_fill = layouts.clone();
+        let fill = Rc::new({
+            let aisle_box = aisle_box.clone();
+            let dropdown = dropdown.clone();
+            let page = self.clone();
+            let summary = summary.clone();
+            let dialog = dialog.clone();
+            move || {
+                while let Some(child) = aisle_box.first_child() {
+                    aisle_box.remove(&child);
+                }
+                let index = dropdown.selected() as usize;
+                let Some(layout) = layouts_for_fill.get(index) else {
+                    return;
+                };
+                for aisle in &layout.categories {
+                    let button = gtk::Button::with_label(&aisle.name);
+                    button.add_css_class("flat");
+                    let slug = aisle.slug.clone();
+                    let aisle_name = aisle.name.clone();
+                    let layout_name = layout.name.clone();
+                    let page = page.clone();
+                    let summary = summary.clone();
+                    let dialog = dialog.clone();
+                    button.connect_clicked(move |_| {
+                        let store = page.state.borrow().store.clone();
+                        let Some(list_id) = page.list_id() else {
+                            return;
+                        };
+                        with_store(&store, |db| {
+                            let _ = db.learn_category(&summary, &slug);
+                            let _ = db.set_store_name(list_id, Some(&layout_name));
+                        });
+                        page.toast_note(&text::category_set(&summary, &aisle_name));
+                        dialog.close();
+                    });
+                    aisle_box.append(&button);
+                }
+            }
+        });
+        fill();
+        let fill_again = fill.clone();
+        dropdown.connect_selected_notify(move |_| fill_again());
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        box_.append(&dropdown);
+        box_.append(&aisle_box);
+        dialog.set_extra_child(Some(&box_));
+        dialog.add_response("close", "Close");
+        dialog.connect_response(None, |dialog, _| {
+            dialog.close();
+        });
+        if let Some(root) = self.scrolled.root() {
+            dialog.present(Some(&root));
+        }
+    }
+
+    fn hide_row(&self, id: i64, strike: bool) {
+        self.with_row(id, |row| {
+            if strike {
+                let summary = row.title.text().to_string();
+                row.set_summary(&summary, true);
+                row.set_checked_silently(true);
+            }
+            row.revealer.set_reveal_child(false);
+        });
+    }
+
+    fn with_row(&self, id: i64, body: impl FnOnce(&TaskRow)) {
+        if let Some(row) = self.state.borrow().rows.iter().find(|row| row.id == id) {
+            body(&row.widgets);
+        }
+    }
+
+    fn focus_neighbor(&self, leaving: &[i64]) {
+        let next = {
+            let state = self.state.borrow();
+            let position = state.rows.iter().position(|row| leaving.contains(&row.id));
+            position.and_then(|index| {
+                state
+                    .rows
+                    .iter()
+                    .skip(index + 1)
+                    .find(|row| !leaving.contains(&row.id))
+                    .map(|row| row.widgets.check.clone())
+                    .or_else(|| {
+                        state
+                            .rows
+                            .iter()
+                            .take(index)
+                            .rev()
+                            .find(|row| !leaving.contains(&row.id))
+                            .map(|row| row.widgets.check.clone())
+                    })
+            })
+        };
+        if let Some(check) = next {
+            check.grab_focus();
+        } else {
+            self.open_list.grab_focus();
+        }
+    }
+
+    fn park_focus(&self) {
+        self.open_list.grab_focus();
     }
 
     fn clear_rows(&self) {
         while let Some(child) = self.open_list.first_child() {
             self.open_list.remove(&child);
         }
-        self.done.clear();
+        while let Some(child) = self.done_list.first_child() {
+            self.done_list.remove(&child);
+        }
         self.state.borrow_mut().rows.clear();
     }
 
@@ -531,10 +1150,10 @@ impl ListPage {
         state
             .rows
             .iter()
-            .filter_map(|(id, row)| {
-                let bounds = row.compute_bounds(&self.content)?;
+            .filter_map(|row| {
+                let bounds = row.widgets.row.compute_bounds(&self.content)?;
                 Some(scroll_anchor::RowGeom {
-                    id: *id,
+                    id: row.id,
                     y: f64::from(bounds.y()),
                     height: f64::from(bounds.height()),
                 })
@@ -542,46 +1161,108 @@ impl ListPage {
             .collect()
     }
 
-    fn preserve(&self, skip: &[i64], mutate: impl FnOnce()) {
+    fn row_y(&self, id: i64) -> Option<f64> {
+        let state = self.state.borrow();
+        let row = state.rows.iter().find(|row| row.id == id)?;
+        let bounds = row.widgets.row.compute_bounds(&self.content)?;
+        Some(f64::from(bounds.y()))
+    }
+
+    /// Keep the first visible row still while a revealer changes height.
+    fn hold_anchor(&self, skip: &[i64]) {
+        let adj = self.scrolled.vadjustment();
+        let geoms = self.geoms();
+        let Some(anchor) =
+            scroll_anchor::capture(&geoms, adj.value(), adj.upper(), adj.page_size(), skip)
+        else {
+            return;
+        };
+        let relative = anchor.relative_y;
+        let anchor_id = anchor.row_id;
+        let page = self.clone();
+        let ticks = Rc::new(Cell::new(0u8));
+        let last_y = Rc::new(Cell::new(f64::NAN));
+        let stable_for = Rc::new(Cell::new(0u8));
+        self.scrolled.add_tick_callback(move |_, _| {
+            let n = ticks.get();
+            ticks.set(n.saturating_add(1));
+            let Some(y) = page.row_y(anchor_id) else {
+                return glib::ControlFlow::Break;
+            };
+            let adj = page.scrolled.vadjustment();
+            let max_value = (adj.upper() - adj.page_size()).max(0.0);
+            let desired = (y - relative).clamp(0.0, max_value);
+            if (adj.value() - desired).abs() > 0.5 {
+                adj.set_value(desired);
+            }
+            if (y - last_y.get()).abs() < 0.5 {
+                stable_for.set(stable_for.get().saturating_add(1));
+            } else {
+                stable_for.set(0);
+            }
+            last_y.set(y);
+            if n > 2 && stable_for.get() >= 2 || n > 40 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// Restore `target` once `upper` has stopped changing. The spacer is left
+    /// at 0 so a check/undo cycle cannot grow a blank region.
+    fn preserve_value(&self, skip: &[i64], _mutate: impl FnOnce()) {
         let adj = self.scrolled.vadjustment();
         let value = adj.value();
-        let upper = adj.upper();
         let geoms = self.geoms();
         let removed = scroll_anchor::removed_above(&geoms, value, skip);
         let target = (value - removed).max(0.0);
-        mutate();
-        // Hold the previous scroll range so a shorter list cannot clamp the value.
-        let hold = upper.ceil();
-        self.spacer.set_height_request(hold as i32);
-        let page_ref = self.clone();
-        let tries = Rc::new(Cell::new(0u8));
+        self.spacer.set_height_request(0);
+        let page = self.clone();
+        let ticks = Rc::new(Cell::new(0u8));
+        let last_upper = Rc::new(Cell::new(-1.0));
+        let stable_for = Rc::new(Cell::new(0u8));
         self.scrolled.add_tick_callback(move |_, _| {
-            let attempt = tries.get();
-            tries.set(attempt.saturating_add(1));
-            let adj = page_ref.scrolled.vadjustment();
-            let upper_now = adj.upper();
-            if hold > 0.0 && upper_now + 1.0 < hold && attempt < 8 {
+            let n = ticks.get();
+            ticks.set(n.saturating_add(1));
+            let adj = page.scrolled.vadjustment();
+            let upper = adj.upper();
+            if (upper - last_upper.get()).abs() < 0.5 {
+                stable_for.set(stable_for.get().saturating_add(1));
+            } else {
+                stable_for.set(0);
+            }
+            last_upper.set(upper);
+            if page.spacer.height_request() > 0 {
+                page.spacer.set_height_request(0);
+                stable_for.set(0);
                 return glib::ControlFlow::Continue;
             }
-            // Once the hold is inside `upper`, the rows are the rest.
-            let natural = if upper_now + 1.0 >= hold {
-                (upper_now - hold).max(0.0)
-            } else {
-                upper_now
-            };
-            let wanted = scroll_anchor::spacer_height(natural, upper);
-            page_ref.spacer.set_height_request(wanted.ceil() as i32);
-            let page = adj.page_size();
-            let room = scroll_anchor::value_after_removal(target, 0.0, upper_now.max(upper), page);
-            if room + 0.5 < target {
-                adj.set_upper(target + page);
+            if n < 2 || stable_for.get() < 2 {
+                if n > 30 {
+                    // Fall through and write the value anyway.
+                } else {
+                    return glib::ControlFlow::Continue;
+                }
             }
-            adj.set_value(target.min((adj.upper() - adj.page_size()).max(0.0)));
+            let max_value = (adj.upper() - adj.page_size()).max(0.0);
+            let desired = target.clamp(0.0, max_value);
+            if (adj.value() - desired).abs() > 0.5 {
+                adj.set_value(desired);
+            }
             glib::ControlFlow::Break
         });
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropZone {
+    Before,
+    After,
+    Into,
+}
+
+#[derive(Clone)]
 struct Shown {
     id: i64,
     depth: u32,
@@ -590,6 +1271,67 @@ struct Shown {
     checked: bool,
     has_children: bool,
     expanded: bool,
+}
+
+fn section_row(title: &str) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    row.set_selectable(false);
+    row.set_activatable(false);
+    row.set_can_focus(false);
+    let label = gtk::Label::new(Some(title));
+    label.add_css_class("aisle-header");
+    label.add_css_class("dim-label");
+    label.set_halign(gtk::Align::Start);
+    row.set_child(Some(&label));
+    row
+}
+
+fn aisle_labels(db: &Store, list_id: i64, open_rows: &[Shown]) -> HashMap<i64, String> {
+    let Ok(list) = db.list(list_id) else {
+        return HashMap::new();
+    };
+    let Some(name) = list.store_name else {
+        return HashMap::new();
+    };
+    let Ok(Some(layout)) = db.layout_by_name(&name) else {
+        return HashMap::new();
+    };
+    let learned = db.learned_categories().unwrap_or_default();
+    let tops: Vec<&Shown> = open_rows.iter().filter(|row| row.depth == 0).collect();
+    let items: Vec<stores::ItemText> = tops
+        .iter()
+        .map(|row| stores::ItemText {
+            text: row.summary.clone(),
+        })
+        .collect();
+    let chain = stores::ChainCategorizer {
+        learned,
+        keywords: stores::KeywordCategorizer,
+    };
+    let found = chain.categorize(&items, &layout);
+    tops.into_iter()
+        .zip(found)
+        .map(|(row, category)| {
+            let label = category
+                .and_then(|id| layout.categories.get(id.0).map(|aisle| aisle.name.clone()))
+                .unwrap_or_else(|| text::ANNET.to_string());
+            (row.id, label)
+        })
+        .collect()
+}
+
+fn pending_sets(provisional: &Option<Provisional>) -> (HashSet<i64>, HashSet<i64>) {
+    match provisional {
+        Some(Provisional {
+            kind: PendingKind::Delete { ids },
+            ..
+        }) => (ids.iter().copied().collect(), HashSet::new()),
+        Some(Provisional {
+            kind: PendingKind::Complete { ids },
+            ..
+        }) => (ids.iter().copied().collect(), ids.iter().copied().collect()),
+        _ => (HashSet::new(), HashSet::new()),
+    }
 }
 
 fn flatten(
@@ -629,14 +1371,94 @@ fn flatten(
     }
 }
 
-fn hidden_ids(provisional: &Option<Provisional>) -> HashSet<i64> {
-    match provisional {
-        Some(Provisional {
-            kind: PendingKind::Delete { ids },
-            ..
-        }) => ids.iter().copied().collect(),
-        _ => HashSet::new(),
+fn top_level_inputs(tasks: &[Task]) -> Vec<SortInput> {
+    let open: Vec<FlatTask> = tasks
+        .iter()
+        .filter(|task| !task_closed(task))
+        .map(flat)
+        .collect();
+    let tree = model::build_tree(&open);
+    tree.iter()
+        .filter_map(|node| {
+            let task = tasks.iter().find(|task| task.id == node.id)?;
+            Some(SortInput {
+                id: task.id,
+                summary: task.summary.clone(),
+                sort_order: task.sort_order,
+            })
+        })
+        .collect()
+}
+
+fn sibling_ids(tasks: &[Task], parent: Option<&str>, closed: bool) -> Vec<i64> {
+    let pool: Vec<FlatTask> = tasks
+        .iter()
+        .filter(|task| task_closed(task) == closed)
+        .map(flat)
+        .collect();
+    let tree = model::build_tree(&pool);
+    fn find<'a>(
+        nodes: &'a [model::Node],
+        parent: Option<&str>,
+        tasks: &[FlatTask],
+    ) -> Option<&'a [model::Node]> {
+        if parent.is_none() {
+            return Some(nodes);
+        }
+        for node in nodes {
+            let uid = tasks
+                .iter()
+                .find(|task| task.id == node.id)
+                .map(|task| task.uid.as_str());
+            if uid == parent {
+                return Some(&node.children);
+            }
+            if let Some(found) = find(&node.children, parent, tasks) {
+                return Some(found);
+            }
+        }
+        None
     }
+    // `tasks` here is the filtered flat list, matched by id.
+    let nodes = find(&tree, parent, &pool).unwrap_or(&[]);
+    nodes.iter().map(|node| node.id).collect()
+}
+
+fn orders_of(tasks: &[Task]) -> Vec<(i64, Option<i64>)> {
+    tasks
+        .iter()
+        .map(|task| (task.id, task.sort_order))
+        .collect()
+}
+
+fn is_ancestor(tasks: &[Task], ancestor_uid: &str, task: &Task) -> bool {
+    if task.uid == ancestor_uid {
+        return true;
+    }
+    let mut current = task.parent_uid.as_deref();
+    let mut guard = 0;
+    while let Some(parent) = current {
+        if parent == ancestor_uid {
+            return true;
+        }
+        current = tasks
+            .iter()
+            .find(|item| item.uid == parent)
+            .and_then(|item| item.parent_uid.as_deref());
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+    }
+    false
+}
+
+fn task_closed(task: &Task) -> bool {
+    task.completed
+        || task
+            .status
+            .as_deref()
+            .is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"))
 }
 
 fn flat(task: &Task) -> FlatTask {
@@ -648,7 +1470,7 @@ fn flat(task: &Task) -> FlatTask {
         created_unix: task.created,
         dtstamp_unix: None,
         summary: task.summary.clone(),
-        completed: task.completed,
+        completed: task_closed(task),
     }
 }
 
@@ -669,14 +1491,24 @@ pub fn run_scroll_self_test() -> Result<(), String> {
     })?;
     let mut ids = Vec::new();
     for index in 0..40 {
+        let summary = if index == 0 {
+            "Grovbrød med solsikkefrø fra bakeriet på hjørnet, nok til hele uken og litt til"
+        } else {
+            ""
+        };
+        let summary = if summary.is_empty() {
+            format!("Item {index:02}")
+        } else {
+            summary.to_string()
+        };
         let task = with_store(&store, |db| {
-            db.create_task(list_id, &format!("Item {index:02}"), None, Some(index))
+            db.create_task(list_id, &summary, None, Some(index))
                 .map_err(|err| err.to_string())
         })?;
         ids.push(task.id);
     }
     let overlay = adw::ToastOverlay::new();
-    let page = ListPage::new(store, &overlay, Rc::new(|| {}));
+    let page = ListPage::new(store.clone(), &overlay, Rc::new(|| {}));
     page.show_list(Some(list_id));
     let window = gtk::Window::new();
     window.set_default_size(360, 720);
@@ -685,16 +1517,23 @@ pub fn run_scroll_self_test() -> Result<(), String> {
     box_.append(&page.scrolled);
     window.set_child(Some(&box_));
     window.present();
-    pump(30);
-    if page.testing_upper() < 400.0 {
+    pump(40);
+    let title_width = page.testing_title_width(ids[0]);
+    if title_width < 80 {
         return Err(format!(
-            "list did not lay out (upper {})",
-            page.testing_upper()
+            "title is {title_width}px wide at 360px; a wrapping label collapsed"
         ));
     }
+    let natural = page.testing_upper();
+    if natural < 400.0 {
+        return Err(format!("list did not lay out (upper {natural})"));
+    }
     page.testing_scroll_to(700.0);
-    pump(5);
+    pump(8);
     let before = page.testing_value();
+    if (before - 700.0).abs() > 1.0 {
+        return Err(format!("could not scroll to 700 (value {before})"));
+    }
     let anchor = page
         .testing_first_visible()
         .ok_or_else(|| "no visible row".to_string())?;
@@ -702,41 +1541,98 @@ pub fn run_scroll_self_test() -> Result<(), String> {
     if target == anchor {
         return Err("the checked row is the anchor; pick a row further down".into());
     }
-    page.testing_check(target);
-    pump(8);
+
+    page.testing_focus_and_activate(target)?;
+    pump(6);
     let during = page.testing_value();
-    if (during - before).abs() > 1.0 {
+    assert_scroll("check", before, during, &page)?;
+    pump(24);
+    if page.testing_child_revealed(target) != Some(false) {
+        return Err("checked row did not leave the list".into());
+    }
+    assert_scroll("row removal", before, page.testing_value(), &page)?;
+
+    page.testing_undo();
+    pump(12);
+    if page.testing_task_completed(target) {
+        return Err("undo wrote the completion".into());
+    }
+    if page.testing_child_revealed(target) == Some(false) {
+        return Err("undo did not bring the row back".into());
+    }
+    assert_scroll("undo", before, page.testing_value(), &page)?;
+
+    page.testing_external_refresh();
+    pump(8);
+    page.testing_focus_and_activate(target)?;
+    pump(4);
+    if page.testing_task_completed(target) {
+        return Err("the check was committed before the toast ended".into());
+    }
+    page.testing_external_refresh();
+    pump(6);
+    if page.testing_task_completed(target) {
+        return Err("a reload committed the pending undo".into());
+    }
+    assert_scroll("reload during undo", before, page.testing_value(), &page)?;
+    page.testing_undo();
+    pump(10);
+    assert_scroll("undo after reload", before, page.testing_value(), &page)?;
+
+    for _ in 0..4 {
+        page.testing_focus_and_activate(target)?;
+        pump(8);
+        page.testing_undo();
+        pump(12);
+    }
+    pump(8);
+    let upper = page.testing_upper();
+    if (upper - natural).abs() > 1.0 {
         return Err(format!(
-            "scroll moved while the toast was up: {before} -> {during} upper {} page {}",
+            "blank scroll space after check/undo cycles: upper {upper}, natural {natural}"
+        ));
+    }
+    assert_scroll("after cycles", before, page.testing_value(), &page)?;
+
+    page.set_show_completed(true);
+    pump(8);
+    page.testing_focus_and_activate(target)?;
+    pump(6);
+    page.testing_commit();
+    pump(12);
+    if !page.testing_task_completed(target) {
+        return Err("commit did not complete the row".into());
+    }
+    let after_commit = page.testing_value();
+    assert_scroll("commit", before, after_commit, &page)?;
+    page.testing_focus_and_activate(target)?;
+    pump(12);
+    if page.testing_task_completed(target) {
+        return Err("uncheck left the row completed".into());
+    }
+    assert_scroll("uncheck", before, page.testing_value(), &page)?;
+
+    println!("scroll-test: ok value={before} anchor={anchor} upper={upper}");
+    Ok(())
+}
+
+fn assert_scroll(step: &str, before: f64, now: f64, page: &ListPage) -> Result<(), String> {
+    if (now - before).abs() > 1.0 {
+        Err(format!(
+            "scroll moved after {step}: {before} -> {now} upper {} page {}",
             page.testing_upper(),
             page.scrolled.vadjustment().page_size()
-        ));
+        ))
+    } else {
+        Ok(())
     }
-    page.testing_commit();
-    pump(15);
-    let after = page.testing_value();
-    let still = page
-        .testing_first_visible()
-        .ok_or_else(|| "anchor row disappeared".to_string())?;
-    if still != anchor {
-        return Err(format!(
-            "first visible row changed from {anchor} to {still}"
-        ));
-    }
-    if (after - before).abs() > 1.0 {
-        return Err(format!(
-            "scroll moved when the row went to Done: {before} -> {after}"
-        ));
-    }
-    println!("scroll-test: ok value={after} anchor={anchor}");
-    Ok(())
 }
 
 fn pump(rounds: usize) {
     let context = glib::MainContext::default();
     for _ in 0..rounds {
         let mut spins = 0;
-        while context.pending() && spins < 50 {
+        while context.pending() && spins < 80 {
             context.iteration(false);
             spins += 1;
         }
