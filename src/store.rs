@@ -278,9 +278,11 @@ impl Store {
             .optional()
             .map_err(db_err)?
         {
+            // Leave `deleted` alone. A list the user hid must not come back
+            // because the server still has that calendar.
             self.conn
                 .execute(
-                    "UPDATE lists SET display_name = ?1, color = ?2, deleted = 0 WHERE id = ?3",
+                    "UPDATE lists SET display_name = ?1, color = ?2 WHERE id = ?3",
                     params![name, color, existing],
                 )
                 .map_err(db_err)?;
@@ -294,6 +296,16 @@ impl Store {
             )
             .map_err(db_err)?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn set_list_href(&self, id: i64, href: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE lists SET href = ?1 WHERE id = ?2",
+                params![href, id],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     pub fn set_list_sync(
@@ -864,6 +876,19 @@ mod tests {
         assert!(hidden.deleted);
         store.delete_list(list).unwrap();
         assert!(store.list(list).is_err());
+
+        store
+            .upsert_remote_list(account, "/cal/work/", "Work renamed", None)
+            .unwrap();
+        let still = store
+            .lists_including_deleted()
+            .unwrap()
+            .into_iter()
+            .find(|list| list.id == remote.id)
+            .unwrap();
+        assert!(still.deleted);
+        assert_eq!(still.display_name, "Work renamed");
+        assert!(store.lists().unwrap().iter().all(|list| list.id != remote.id));
     }
 
     #[test]
