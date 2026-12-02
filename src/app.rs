@@ -12,6 +12,9 @@ use crate::store::Store;
 use crate::ui::{self, Window};
 
 pub fn run() -> glib::ExitCode {
+    if let Some(code) = sort_cli() {
+        return code;
+    }
     if std::env::var("TIKK_SCROLL_TEST").ok().as_deref() == Some("1") {
         return match ui::run_scroll_self_test() {
             Ok(()) => glib::ExitCode::from(0),
@@ -51,6 +54,52 @@ pub fn run() -> glib::ExitCode {
         window.present();
     });
     app.run()
+}
+
+/// `tikk --sort-by-store "Handleliste" "Coop Mega"` sorts that list in the
+/// local database and marks the moved tasks dirty. It does not open a window.
+fn sort_cli() -> Option<glib::ExitCode> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let position = args.iter().position(|arg| arg == "--sort-by-store")?;
+    let Some(list_name) = args.get(position + 1) else {
+        eprintln!("tikk: --sort-by-store needs a list name and a store name");
+        return Some(glib::ExitCode::from(1));
+    };
+    let Some(store_name) = args.get(position + 2) else {
+        eprintln!("tikk: --sort-by-store needs a list name and a store name");
+        return Some(glib::ExitCode::from(1));
+    };
+    let store = match open_store() {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("tikk: cannot open the task database: {err}");
+            return Some(glib::ExitCode::from(1));
+        }
+    };
+    let lists = match store.lists() {
+        Ok(lists) => lists,
+        Err(err) => {
+            eprintln!("tikk: {err}");
+            return Some(glib::ExitCode::from(1));
+        }
+    };
+    let Some(list) = lists
+        .iter()
+        .find(|list| list.display_name.eq_ignore_ascii_case(list_name))
+    else {
+        eprintln!("tikk: no list named {list_name}");
+        return Some(glib::ExitCode::from(1));
+    };
+    match store.sort_list_by_store(list.id, store_name) {
+        Ok(moved) => {
+            println!("tikk: sorted {list_name} by {store_name} ({moved} tasks moved)");
+            Some(glib::ExitCode::from(0))
+        }
+        Err(err) => {
+            eprintln!("tikk: {err}");
+            Some(glib::ExitCode::from(1))
+        }
+    }
 }
 
 fn open_store() -> Result<Store, String> {

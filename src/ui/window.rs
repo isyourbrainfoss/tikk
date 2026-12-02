@@ -11,11 +11,14 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::accounts::{self, GoaList};
-use crate::store::{AccountKind, Store};
+use crate::store::{Account, AccountKind, Store};
 use crate::sync::{self, Command, Event};
 
 use super::accounts as accounts_ui;
 use super::list_page::ListPage;
+use super::nav::{SelectionSource, opens_content};
+use super::stores_dialog;
+use super::text;
 
 pub struct Window {
     window: adw::ApplicationWindow,
@@ -27,6 +30,8 @@ pub struct Window {
     store: Arc<Mutex<Store>>,
     sync: sync::Handle,
     sync_again: Rc<Cell<bool>>,
+    stack: gtk::Stack,
+    chrome: SyncChrome,
 }
 
 impl Window {
@@ -42,9 +47,11 @@ impl Window {
         }
 
         let banner = adw::Banner::new("");
+        banner.set_use_markup(false);
         banner.set_revealed(false);
         banner.set_button_label(Some("Dismiss"));
         banner.connect_button_clicked(|banner| banner.set_revealed(false));
+        let chrome = SyncChrome::new();
 
         let overlay = adw::ToastOverlay::new();
         let sync = sync::Handle::spawn();
@@ -71,12 +78,15 @@ impl Window {
         let list_page = ListPage::new(store.clone(), &overlay, on_edit);
         let lists = gtk::ListBox::new();
         lists.set_selection_mode(gtk::SelectionMode::Single);
+        lists.set_activate_on_single_click(false);
         lists.add_css_class("navigation-sidebar");
 
         let sidebar_header = adw::HeaderBar::new();
         let new_list = gtk::Button::from_icon_name("list-add-symbolic");
-        new_list.set_tooltip_text(Some("New list"));
+        new_list.set_tooltip_text(Some(text::NEW_LIST));
         sidebar_header.pack_start(&new_list);
+        sidebar_header.pack_start(&chrome.sidebar_spinner);
+        sidebar_header.pack_start(&chrome.sidebar_error);
         let menu = app_menu();
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("open-menu-symbolic");
@@ -99,6 +109,11 @@ impl Window {
         let sync_button = gtk::Button::from_icon_name("view-refresh-symbolic");
         sync_button.set_tooltip_text(Some("Sync"));
         content_header.pack_start(&sync_button);
+        content_header.pack_start(&chrome.content_spinner);
+        content_header.pack_start(&chrome.content_error);
+        let list_menu = gtk::Button::from_icon_name("view-more-symbolic");
+        list_menu.set_tooltip_text(Some(text::LIST_MENU));
+        content_header.pack_end(&list_menu);
         let content_menu = gtk::MenuButton::new();
         content_menu.set_icon_name("open-menu-symbolic");
         content_menu.set_menu_model(Some(&menu));
@@ -127,7 +142,12 @@ impl Window {
         breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(breakpoint);
 
-        overlay.set_child(Some(&split));
+        let (empty, empty_new_list, empty_add_account) = empty_page();
+        let stack = gtk::Stack::new();
+        stack.add_named(&empty, Some("empty"));
+        stack.add_named(&split, Some("main"));
+        stack.set_visible_child_name("main");
+        overlay.set_child(Some(&stack));
         window.set_content(Some(&overlay));
 
         let parts = Window {
@@ -140,6 +160,8 @@ impl Window {
             store: store.clone(),
             sync,
             sync_again: sync_again.clone(),
+            stack: stack.clone(),
+            chrome: chrome.clone(),
         };
 
         let holder = parts.clone_handle();
@@ -154,13 +176,27 @@ impl Window {
             if index < 0 {
                 return;
             }
-            ui.select_index(index as usize);
+            ui.apply_index(index as usize);
+        });
+        let ui = parts.clone_handle();
+        lists.connect_row_activated(move |_, _| {
+            ui.reveal_tasks(SelectionSource::UserActivate);
         });
 
         let ui = parts.clone_handle();
         new_list.connect_clicked(move |_| ui.prompt_new_list());
         let ui = parts.clone_handle();
         sync_button.connect_clicked(move |_| ui.request_sync());
+        let ui = parts.clone_handle();
+        list_menu.connect_clicked(move |button| {
+            if let Some(id) = ui.current_list() {
+                ui.popup_list_menu(button.upcast_ref(), id);
+            }
+        });
+        let empty_ui = parts.clone_handle();
+        empty_new_list.connect_clicked(move |_| empty_ui.prompt_new_list());
+        let empty_ui = parts.clone_handle();
+        empty_add_account.connect_clicked(move |_| empty_ui.open_accounts());
 
         let phone_page = list_page.clone();
         split.connect_collapsed_notify(move |split| {
@@ -198,6 +234,8 @@ impl Window {
             sync_commands: self.sync.command_sender(),
             sync_events: self.sync.event_receiver(),
             sync_again: self.sync_again.clone(),
+            stack: self.stack.clone(),
+            chrome: self.chrome.clone(),
         }
     }
 
@@ -234,6 +272,8 @@ struct WindowParts {
     sync_commands: async_channel::Sender<Command>,
     sync_events: async_channel::Receiver<Event>,
     sync_again: Rc<Cell<bool>>,
+    stack: gtk::Stack,
+    chrome: SyncChrome,
 }
 
 impl WindowParts {
@@ -243,22 +283,19 @@ impl WindowParts {
         }
         let lists = with_store(&self.store, |db| db.lists().unwrap_or_default());
         if lists.is_empty() {
+            self.stack.set_visible_child_name("empty");
             self.content_page.set_title("Tasks");
             self.list_page.show_list(None);
             return;
         }
+        self.stack.set_visible_child_name("main");
         let mut selected = select.unwrap_or(lists[0].id);
         if !lists.iter().any(|list| list.id == selected) {
             selected = lists[0].id;
         }
         for list in &lists {
-            let row = gtk::ListBoxRow::new();
-            row.add_css_class("list-row");
-            let label = gtk::Label::new(Some(&list.display_name));
-            label.set_halign(gtk::Align::Start);
-            label.set_hexpand(true);
-            label.add_css_class("sidebar-title");
-            row.set_child(Some(&label));
+            let count = with_store(&self.store, |db| db.open_count(list.id).unwrap_or(0));
+            let row = self.sidebar_row(list.id, &list.display_name, count);
             self.lists.append(&row);
             if list.id == selected {
                 self.lists.select_row(Some(&row));
@@ -266,16 +303,131 @@ impl WindowParts {
         }
     }
 
-    fn select_index(&self, index: usize) {
+    fn sidebar_row(&self, list_id: i64, name: &str, count: i64) -> gtk::ListBoxRow {
+        let row = gtk::ListBoxRow::new();
+        row.add_css_class("list-row");
+        let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let labels = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        labels.set_hexpand(true);
+        let title = gtk::Label::new(Some(name));
+        title.set_halign(gtk::Align::Start);
+        title.add_css_class("sidebar-title");
+        let subtitle = gtk::Label::new(Some(&text::open_count(count)));
+        subtitle.set_halign(gtk::Align::Start);
+        subtitle.add_css_class("dim-label");
+        labels.append(&title);
+        labels.append(&subtitle);
+        let menu = gtk::Button::from_icon_name("view-more-symbolic");
+        menu.add_css_class("flat");
+        menu.set_tooltip_text(Some(text::LIST_MENU));
+        let ui = self.clone();
+        menu.connect_clicked(move |button| ui.popup_list_menu(button.upcast_ref(), list_id));
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        let ui = self.clone();
+        let row_for_click = row.clone();
+        click.connect_released(move |gesture, _, _, _| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            ui.lists.select_row(Some(&row_for_click));
+            ui.reveal_tasks(SelectionSource::UserActivate);
+        });
+        labels.add_controller(click);
+        box_.append(&labels);
+        box_.append(&menu);
+        row.set_child(Some(&box_));
+        row
+    }
+
+    fn apply_index(&self, index: usize) {
         let lists = with_store(&self.store, |db| db.lists().unwrap_or_default());
         let Some(list) = lists.get(index) else {
             return;
         };
         self.content_page.set_title(&list.display_name);
         self.list_page.show_list(Some(list.id));
-        if self.split.is_collapsed() {
+    }
+
+    fn reveal_tasks(&self, source: SelectionSource) {
+        if opens_content(self.split.is_collapsed(), source) {
             self.split.set_show_content(true);
         }
+    }
+
+    fn popup_list_menu(&self, parent: &gtk::Widget, list_id: i64) {
+        let Some(list) = with_store(&self.store, |db| db.list(list_id).ok()) else {
+            return;
+        };
+        let popover = gtk::Popover::new();
+        popover.set_parent(parent);
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        box_.set_margin_top(6);
+        box_.set_margin_bottom(6);
+        box_.set_margin_start(6);
+        box_.set_margin_end(6);
+
+        let ui = self.clone();
+        let pop = popover.clone();
+        box_.append(&menu_button(text::RENAME, move |_| {
+            pop.popdown();
+            ui.prompt_rename(list_id);
+        }));
+
+        let show = gtk::CheckButton::with_label(text::SHOW_COMPLETED);
+        let showing = if self.list_page.list_id() == Some(list_id) {
+            self.list_page.show_completed()
+        } else {
+            list.show_completed
+        };
+        show.set_active(showing);
+        let ui = self.clone();
+        show.connect_toggled(move |check| {
+            if ui.list_page.list_id() == Some(list_id) {
+                ui.list_page.set_show_completed(check.is_active());
+            } else {
+                with_store(&ui.store, |db| {
+                    let _ = db.set_show_completed(list_id, check.is_active());
+                });
+            }
+        });
+        box_.append(&show);
+
+        let ui = self.clone();
+        let pop = popover.clone();
+        box_.append(&menu_button(text::SORT_BY_STORE, move |_| {
+            pop.popdown();
+            ui.prompt_sort(list_id);
+        }));
+
+        if list.href.is_none() {
+            let ui = self.clone();
+            let pop = popover.clone();
+            box_.append(&menu_button(text::MOVE_TO_ACCOUNT, move |_| {
+                pop.popdown();
+                ui.prompt_move(list_id);
+            }));
+        } else {
+            let note = gtk::Label::new(Some(text::ALREADY_ON_SERVER));
+            note.set_wrap(true);
+            note.add_css_class("dim-label");
+            note.set_margin_top(6);
+            note.set_margin_bottom(6);
+            box_.append(&note);
+        }
+
+        let ui = self.clone();
+        let pop = popover.clone();
+        let delete = menu_button(text::DELETE, move |_| {
+            pop.popdown();
+            ui.prompt_delete(list_id);
+        });
+        delete.add_css_class("destructive-action");
+        box_.append(&delete);
+
+        popover.set_child(Some(&box_));
+        popover.connect_closed(|popover| {
+            popover.unparent();
+        });
+        popover.popup();
     }
 
     fn prompt_new_list(&self) {
@@ -316,10 +468,7 @@ impl WindowParts {
         }
     }
 
-    fn prompt_rename(&self) {
-        let Some(id) = self.current_list() else {
-            return;
-        };
+    fn prompt_rename(&self, id: i64) {
         let current = with_store(&self.store, |db| {
             db.list(id).ok().map(|list| list.display_name)
         });
@@ -350,10 +499,7 @@ impl WindowParts {
         dialog.present(Some(&self.window));
     }
 
-    fn prompt_delete(&self) {
-        let Some(id) = self.current_list() else {
-            return;
-        };
+    fn prompt_delete(&self, id: i64) {
         let synced = with_store(&self.store, |db| {
             db.list(id).ok().and_then(|list| list.href).is_some()
         });
@@ -379,6 +525,96 @@ impl WindowParts {
         dialog.present(Some(&self.window));
     }
 
+    fn prompt_sort(&self, list_id: i64) {
+        let (names, current) = with_store(&self.store, |db| {
+            let names: Vec<String> = db
+                .layouts()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|layout| layout.name)
+                .collect();
+            let current = db.list(list_id).ok().and_then(|list| list.store_name);
+            (names, current)
+        });
+        if names.is_empty() {
+            return;
+        }
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dropdown = gtk::DropDown::from_strings(&refs);
+        if let Some(current) = current.as_ref()
+            && let Some(index) = names.iter().position(|name| name == current)
+        {
+            dropdown.set_selected(index as u32);
+        }
+        let dialog = adw::AlertDialog::new(
+            Some(text::SORT_BY_STORE),
+            Some("Reorder the open items by this store. Subtasks stay with their parent."),
+        );
+        dialog.set_extra_child(Some(&dropdown));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("sort", "Sort");
+        dialog.set_response_appearance("sort", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("sort"));
+        let ui = self.clone();
+        let names_for_dialog = names.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            if response == "sort" {
+                let index = dropdown.selected() as usize;
+                if let Some(name) = names_for_dialog.get(index) {
+                    if ui.list_page.list_id() != Some(list_id) {
+                        ui.list_page.show_list(Some(list_id));
+                    }
+                    ui.list_page.sort_by_store(name);
+                }
+            }
+            dialog.close();
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn prompt_move(&self, list_id: i64) {
+        let accounts = with_store(&self.store, |db| db.accounts().unwrap_or_default());
+        if accounts.is_empty() {
+            self.show_error(text::NO_ACCOUNT_YET);
+            self.open_accounts();
+            return;
+        }
+        let labels: Vec<String> = accounts
+            .iter()
+            .map(|account| {
+                account
+                    .username
+                    .clone()
+                    .or_else(|| account.server_url.clone())
+                    .unwrap_or_else(|| "Account".into())
+            })
+            .collect();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let dropdown = gtk::DropDown::from_strings(&refs);
+        let dialog = adw::AlertDialog::new(Some(text::MOVE_TO_ACCOUNT), Some(text::PICK_ACCOUNT));
+        dialog.set_extra_child(Some(&dropdown));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("move", "Move");
+        dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+        let ui = self.clone();
+        let ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
+        dialog.connect_response(None, move |dialog, response| {
+            if response == "move" {
+                let index = dropdown.selected() as usize;
+                if let Some(account_id) = ids.get(index) {
+                    let attached =
+                        with_store(&ui.store, |db| db.attach_account(list_id, *account_id));
+                    match attached {
+                        Ok(()) => ui.request_sync(),
+                        Err(err) => ui.show_error(&err.to_string()),
+                    }
+                }
+            }
+            dialog.close();
+        });
+        dialog.present(Some(&self.window));
+    }
+
     fn current_list(&self) -> Option<i64> {
         let row = self.lists.selected_row()?;
         let index = row.index();
@@ -397,35 +633,76 @@ impl WindowParts {
         accounts_ui::present(
             self.window.upcast_ref(),
             self.store.clone(),
-            Rc::new(move || ui.reload_lists(None)),
+            Rc::new(move || {
+                let selected = ui.current_list().or(ui.list_page.list_id());
+                ui.reload_lists(selected);
+            }),
         );
     }
 
     fn request_sync(&self) {
-        if !self.sync_commands.is_empty() {
+        if self.chrome.preparing.get()
+            || self.chrome.pending.get() > 0
+            || !self.sync_commands.is_empty()
+        {
             self.sync_again.set(true);
             return;
         }
         let accounts = with_store(&self.store, |db| db.accounts().unwrap_or_default());
         if accounts.is_empty() {
+            self.chrome.set_syncing(false);
             return;
         }
-        for account in accounts {
-            match prepare_account(&account) {
+        self.chrome.saw_error.set(false);
+        self.chrome.preparing.set(true);
+        self.chrome.set_syncing(true);
+        let ui = self.clone();
+        accounts::spawn_off_main(
+            async move {
+                let mut prepared = Vec::with_capacity(accounts.len());
+                for account in accounts {
+                    let id = account.id;
+                    prepared.push((id, prepare_account(account).await));
+                }
+                Ok(prepared)
+            },
+            move |result| {
+                ui.chrome.preparing.set(false);
+                match result {
+                    Err(err) => {
+                        ui.chrome.set_syncing(false);
+                        ui.show_error(&err);
+                    }
+                    Ok(prepared) => ui.send_sync_commands(prepared),
+                }
+            },
+        );
+    }
+
+    fn send_sync_commands(&self, prepared: Vec<(i64, Result<PreparedAccount, String>)>) {
+        let mut started = 0u32;
+        for (account_id, item) in prepared {
+            match item {
                 Ok((url, username, password)) => {
                     let command = Command::Sync {
                         store: self.store.clone(),
-                        account_id: account.id,
+                        account_id,
                         server_url: url,
                         username,
                         password,
                     };
-                    if self.sync_commands.try_send(command).is_err() {
+                    if self.sync_commands.try_send(command).is_ok() {
+                        started += 1;
+                    } else {
                         self.sync_again.set(true);
                     }
                 }
                 Err(err) => self.show_error(&err),
             }
+        }
+        self.chrome.pending.set(started);
+        if started == 0 && !self.chrome.preparing.get() {
+            self.chrome.set_syncing(false);
         }
     }
 
@@ -434,24 +711,35 @@ impl WindowParts {
             match event {
                 Event::Finished { warnings } => {
                     if warnings.is_empty() {
-                        self.banner.set_revealed(false);
+                        if !self.chrome.saw_error.get() {
+                            self.banner.set_revealed(false);
+                            self.chrome.hide_error();
+                        }
                     } else {
                         self.show_error(&warnings.join(" "));
                     }
-                    let selected = self.current_list();
+                    let selected = self.current_list().or(self.list_page.list_id());
                     self.reload_lists(selected);
                 }
                 Event::Failed { message } => self.show_error(&message),
             }
+            self.chrome.settle_one();
         }
-        if self.sync_again.take() && self.sync_commands.is_empty() {
+        if self.sync_again.take()
+            && self.sync_commands.is_empty()
+            && !self.chrome.preparing.get()
+            && self.chrome.pending.get() == 0
+        {
             self.request_sync();
         }
     }
 
     fn show_error(&self, message: &str) {
+        self.chrome.saw_error.set(true);
+        self.banner.set_use_markup(false);
         self.banner.set_title(message);
         self.banner.set_revealed(true);
+        self.chrome.show_error(message);
     }
 
     fn select_named(&self, name: &str) {
@@ -493,7 +781,9 @@ impl WindowParts {
     }
 }
 
-fn prepare_account(account: &crate::store::Account) -> Result<(String, String, String), String> {
+type PreparedAccount = (String, String, String);
+
+async fn prepare_account(account: Account) -> Result<PreparedAccount, String> {
     match account.kind {
         AccountKind::Manual => {
             let url = account
@@ -504,7 +794,7 @@ fn prepare_account(account: &crate::store::Account) -> Result<(String, String, S
                 .username
                 .clone()
                 .ok_or_else(|| "account has no username".to_string())?;
-            let password = accounts::block_on(accounts::load_password(account.id))?;
+            let password = accounts::load_password(account.id).await?;
             Ok((url, username, password))
         }
         AccountKind::Goa => {
@@ -512,7 +802,7 @@ fn prepare_account(account: &crate::store::Account) -> Result<(String, String, S
                 .goa_account_id
                 .clone()
                 .ok_or_else(|| "account has no Online Accounts id".to_string())?;
-            let listed = accounts::block_on(accounts::list_nextcloud())?;
+            let listed = accounts::list_nextcloud().await?;
             let GoaList::Accounts(found) = listed else {
                 return Err("Online Accounts is not available".into());
             };
@@ -522,13 +812,12 @@ fn prepare_account(account: &crate::store::Account) -> Result<(String, String, S
                 .ok_or_else(|| {
                     "That Nextcloud account is no longer in Online Accounts".to_string()
                 })?;
-            let password =
-                accounts::block_on(accounts::password_for(&goa.path, goa.attention_needed))?;
+            let password = accounts::password_for(&goa.path, goa.attention_needed).await?;
             let url = sync::server_base(&goa.uri)
                 .map_err(|err| err.to_string())?
                 .to_string();
             let username = if goa.identity.is_empty() {
-                account.username.clone().unwrap_or_default()
+                account.username.unwrap_or_default()
             } else {
                 goa.identity
             };
@@ -545,18 +834,33 @@ fn install_actions(window: &Window) {
 
     let ui = window.clone_handle();
     let rename = gio::SimpleAction::new("rename-list", None);
-    rename.connect_activate(move |_, _| ui.prompt_rename());
+    rename.connect_activate(move |_, _| {
+        if let Some(id) = ui.current_list() {
+            ui.prompt_rename(id);
+        }
+    });
     window.window.add_action(&rename);
 
     let ui = window.clone_handle();
     let delete = gio::SimpleAction::new("delete-list", None);
-    delete.connect_activate(move |_, _| ui.prompt_delete());
+    delete.connect_activate(move |_, _| {
+        if let Some(id) = ui.current_list() {
+            ui.prompt_delete(id);
+        }
+    });
     window.window.add_action(&delete);
 
     let ui = window.clone_handle();
     let accounts = gio::SimpleAction::new("accounts", None);
     accounts.connect_activate(move |_, _| ui.open_accounts());
     window.window.add_action(&accounts);
+
+    let ui = window.clone_handle();
+    let stores = gio::SimpleAction::new("stores", None);
+    stores.connect_activate(move |_, _| {
+        stores_dialog::present(ui.window.upcast_ref(), ui.store.clone());
+    });
+    window.window.add_action(&stores);
 
     let ui = window.clone_handle();
     let sync_action = gio::SimpleAction::new("sync", None);
@@ -567,11 +871,99 @@ fn install_actions(window: &Window) {
 fn app_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     menu.append(Some("New list"), Some("win.new-list"));
-    menu.append(Some("Rename list"), Some("win.rename-list"));
-    menu.append(Some("Delete list"), Some("win.delete-list"));
     menu.append(Some("Accounts"), Some("win.accounts"));
+    menu.append(Some(text::STORES), Some("win.stores"));
     menu.append(Some("Sync"), Some("win.sync"));
     menu
+}
+
+fn empty_page() -> (adw::StatusPage, gtk::Button, gtk::Button) {
+    let page = adw::StatusPage::new();
+    page.set_title(text::EMPTY_TITLE);
+    page.set_description(Some(text::EMPTY_BODY));
+    page.set_icon_name(Some("view-list-symbolic"));
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    actions.set_halign(gtk::Align::Center);
+    let new_list = gtk::Button::with_label(text::NEW_LIST);
+    let add_account = gtk::Button::with_label(text::ADD_ACCOUNT);
+    add_account.add_css_class("suggested-action");
+    actions.append(&new_list);
+    actions.append(&add_account);
+    page.set_child(Some(&actions));
+    (page, new_list, add_account)
+}
+
+fn menu_button(label: &str, on_click: impl Fn(&gtk::Button) + 'static) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.add_css_class("flat");
+    button.connect_clicked(on_click);
+    button
+}
+
+#[derive(Clone)]
+struct SyncChrome {
+    sidebar_spinner: gtk::Spinner,
+    content_spinner: gtk::Spinner,
+    sidebar_error: gtk::Image,
+    content_error: gtk::Image,
+    pending: Rc<Cell<u32>>,
+    preparing: Rc<Cell<bool>>,
+    saw_error: Rc<Cell<bool>>,
+}
+
+impl SyncChrome {
+    fn new() -> Self {
+        let sidebar_spinner = gtk::Spinner::new();
+        let content_spinner = gtk::Spinner::new();
+        sidebar_spinner.set_tooltip_text(Some("Syncing"));
+        content_spinner.set_tooltip_text(Some("Syncing"));
+        sidebar_spinner.set_visible(false);
+        content_spinner.set_visible(false);
+        let sidebar_error = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        let content_error = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        sidebar_error.set_visible(false);
+        content_error.set_visible(false);
+        Self {
+            sidebar_spinner,
+            content_spinner,
+            sidebar_error,
+            content_error,
+            pending: Rc::new(Cell::new(0)),
+            preparing: Rc::new(Cell::new(false)),
+            saw_error: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn set_syncing(&self, active: bool) {
+        for spinner in [&self.sidebar_spinner, &self.content_spinner] {
+            spinner.set_visible(active);
+            if active {
+                spinner.start();
+            } else {
+                spinner.stop();
+            }
+        }
+    }
+
+    fn show_error(&self, message: &str) {
+        for icon in [&self.sidebar_error, &self.content_error] {
+            icon.set_tooltip_text(Some(message));
+            icon.set_visible(true);
+        }
+    }
+
+    fn hide_error(&self) {
+        self.sidebar_error.set_visible(false);
+        self.content_error.set_visible(false);
+    }
+
+    fn settle_one(&self) {
+        let left = self.pending.get().saturating_sub(1);
+        self.pending.set(left);
+        if left == 0 && !self.preparing.get() {
+            self.set_syncing(false);
+        }
+    }
 }
 
 fn capture_size() -> Option<(i32, i32)> {
