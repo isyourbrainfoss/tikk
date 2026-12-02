@@ -94,6 +94,15 @@ pub const ACCOUNT_NO_USERNAME: &str = "Kontoen har ingen brukernavn.";
 pub const ACCOUNT_NO_GOA: &str = "Kontoen har ingen Online Accounts-id.";
 pub const GOA_MISSING: &str = "Online Accounts er ikke tilgjengelig.";
 pub const GOA_GONE: &str = "Nextcloud-kontoen finnes ikke lenger i Online Accounts.";
+pub const SETTINGS: &str = "Innstillinger";
+pub const SYNC_INTERVAL: &str = "Synkroniseringsintervall";
+pub const SYNC_INTERVAL_BODY: &str = "Manuelt synkroniserer bare når du trykker Synkroniser nå, når appen starter, og etter endringer.";
+pub const INTERVAL_MANUAL: &str = "Manuelt";
+pub const INTERVAL_1_MIN: &str = "1 min";
+pub const INTERVAL_5_MIN: &str = "5 min";
+pub const INTERVAL_15_MIN: &str = "15 min";
+pub const INTERVAL_30_MIN: &str = "30 min";
+pub const INTERVAL_1_HOUR: &str = "1 time";
 
 pub fn open_count(count: i64) -> String {
     if count == 1 {

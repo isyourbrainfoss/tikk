@@ -234,6 +234,36 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — Sync interval in the database
+
+### What
+
+Schema 3 adds a `settings` table (`key`, `value`). The only key is `sync_interval_secs`. Allowed values are 0, 60, 300, 900, 1800, and 3600. Missing or unknown values read as 300 (5 minutes). Zero is manual. A write whose key contains `password` is refused. Innstillinger is a combo in an `AdwPreferencesDialog`. Changing it drops the current timer and starts one with the new period, or stops it when the choice is manual. Startup, the button, edits, a new account, and attaching a list still sync when the timer is off.
+
+### Why
+
+The old timer was a fixed 240 seconds with no way to change it. The owner wanted a visible choice, including manual, that applies without restarting the app.
+
+### Files
+
+- `src/store.rs`
+- `src/ui/settings.rs`
+- `src/ui/window.rs`
+- `src/ui/text.rs`
+- `docs/sync.md`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+Choose Manuelt. The timer stops. The button still syncs.
+
+### Rollback
+
+Revert this commit. A schema 3 database will not open in an older binary, which refuses a newer `user_version`. Delete `tikk.db` to go back, or stay on this binary.
+
 ## 2026-12-02 — Sync when an account is added
 
 ### What
@@ -305,7 +335,7 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/ics.rs` | `3b8dc1b1b8848036aa0daf3d1de11a5c89876faeaed2ce8eeb7ae9a6cbbd012e` |
 | `src/model.rs` | `f3eb6c0a1731fea569dc44eb611265e381369c73ea860c4128c25ea311cf58ba` |
 | `src/merge.rs` | `1863caf47d70dc0811610ee625e4fe10b1c816a5fc6cd4a5305149ebf8b18072` |
-| `src/store.rs` | `5b52caf064e6fa93e3e05bcd2fa212f4bccb77020232401ee2e7ed0aa9731182` |
+| `src/store.rs` | `e0c1e9bc0ac69e42bc8d131118e9715cba25af704d7f04e0e00123800fd9bc6d` |
 | `src/scroll_anchor.rs` | `ddcd6a710dd42d0bac2b77b097da6889dde65dae07f5473624af6dfd34660b8b` |
 | `src/sync/caldav.rs` | `efb4f9de7a102a921f801b12a3e01981afdd512d869b623ade64e96649d542b0` |
 | `src/sync/engine.rs` | `f49f1f0ed48ac4a540595e592da0acbfb8c4b7104f4bf65d4e961437ffa94064` |
@@ -315,9 +345,11 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
 | `src/ui/list_page.rs` | `632332f4c816cf0cf85f971a6ea974a230bc7a0272bbbfb2882c5ad07d2fafcc` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
-| `src/ui/window.rs` | `3da06b170911b0b03a6ec9c8924e7ffb627ebe993cb93bdc8e7e3e9d9cfdb8db` |
+| `src/ui/window.rs` | `d7a9b3ddce6f2c5421ce3bd90ecc7d34f7289ce55c8dca8c2b71dd6934c55c78` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
-| `src/ui/text.rs` | `1a18522185564cbb6212a04b1a0b7833fc7b683856b4b2ccf1d256ca4183f4f7` |
+| `src/ui/text.rs` | `120f57f4e307cb4077b2c1ff7a655e4e1d0de944aa2e5e3b92ab18362ed945fb` |
+| `src/ui/settings.rs` | `f9a13550c94917feb5f119b66f5365a0eb0e11a394e2f25bfdcb3ff4b0635688` |
+| `src/ui/mod.rs` | `40461bd605d03d269ec293d671cca1c2f7b3f9426bbbd4a6b83ea8b48fb258d2` |
 | `src/ui/accounts.rs` | `a6ea7637e17f7486e2f0881dd6a9ef5fcc92a46e73073c8090d95b28d89a0409` |
 | `src/ui/stores_dialog.rs` | `d2aa12f2089dae9002fa15b43c45a9ca0114524f51f05cea6a16ce49741f00dd` |
 | `src/accounts/mod.rs` | `022a281bd7b6540e2920188aa2473aa96e4f5ad5d333b324d7b61444c53e2599` |

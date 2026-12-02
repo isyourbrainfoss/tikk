@@ -8,7 +8,16 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ics;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+
+/// Seconds between automatic syncs. Zero means manual.
+pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 300;
+
+const SYNC_INTERVAL_KEY: &str = "sync_interval_secs";
+
+pub fn known_sync_interval(secs: u64) -> bool {
+    matches!(secs, 0 | 60 | 300 | 900 | 1800 | 3600)
+}
 
 #[derive(Debug)]
 pub struct StoreError(pub String);
@@ -121,6 +130,47 @@ impl Store {
         store.configure(false)?;
         store.migrate()?;
         Ok(store)
+    }
+
+    pub fn sync_interval_secs(&self) -> Result<u64, StoreError> {
+        let Some(raw) = self.setting(SYNC_INTERVAL_KEY)? else {
+            return Ok(DEFAULT_SYNC_INTERVAL_SECS);
+        };
+        Ok(raw
+            .parse()
+            .ok()
+            .filter(|secs| known_sync_interval(*secs))
+            .unwrap_or(DEFAULT_SYNC_INTERVAL_SECS))
+    }
+
+    pub fn set_sync_interval_secs(&self, secs: u64) -> Result<(), StoreError> {
+        if !known_sync_interval(secs) {
+            return Err(StoreError(format!("unsupported sync interval {secs}")));
+        }
+        self.set_setting(SYNC_INTERVAL_KEY, &secs.to_string())
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(db_err)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        if key.to_lowercase().contains("password") {
+            return Err(StoreError("settings do not store passwords".to_string()));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     pub fn user_version(&self) -> Result<i64, StoreError> {
@@ -1005,6 +1055,17 @@ impl Store {
                 .map_err(db_err)?;
             self.seed_builtin_layouts()?;
         }
+        if self.user_version()? < 3 {
+            self.conn
+                .execute_batch(
+                    "CREATE TABLE settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                     );
+                     PRAGMA user_version = 3;",
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 
@@ -1230,7 +1291,14 @@ mod tests {
     #[test]
     fn schema_has_no_password_and_is_versioned() {
         let store = Store::open_memory().unwrap();
-        assert_eq!(store.user_version().unwrap(), 2);
+        assert_eq!(store.user_version().unwrap(), 3);
+        assert_eq!(
+            store.sync_interval_secs().unwrap(),
+            DEFAULT_SYNC_INTERVAL_SECS
+        );
+        let settings = column_names(&store, "settings");
+        assert!(settings.iter().all(|name| name == "key" || name == "value"));
+        assert!(store.set_setting("password", "nope").is_err());
         let lists = column_names(&store, "lists");
         assert!(lists.iter().any(|name| name == "show_completed"));
         assert!(lists.iter().any(|name| name == "store_name"));
@@ -1418,7 +1486,7 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.user_version().unwrap(), 2);
+        assert_eq!(store.user_version().unwrap(), 3);
         assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
         assert!(!store.lists().unwrap()[0].show_completed);
         assert!(store.layout_by_name("Coop Mega").unwrap().is_some());
@@ -1451,6 +1519,60 @@ mod tests {
         assert!(store.attach_account(id, account).is_ok());
         store.set_list_href(id, "/cal/shop/").unwrap();
         assert!(store.attach_account(id, account).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn version_two_gains_settings_and_keeps_the_interval() {
+        let dir = std::env::temp_dir().join(format!("tikk-interval-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tikk.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, goa_account_id TEXT,
+                    server_url TEXT, username TEXT, caldav_home TEXT);
+                 CREATE TABLE lists (
+                    id INTEGER PRIMARY KEY, account_id INTEGER, href TEXT,
+                    display_name TEXT NOT NULL, color TEXT, sync_token TEXT,
+                    ctag TEXT, deleted INTEGER NOT NULL DEFAULT 0,
+                    show_completed INTEGER NOT NULL DEFAULT 0, store_name TEXT);
+                 CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY, uid TEXT NOT NULL, list_id INTEGER NOT NULL,
+                    href TEXT, etag TEXT, raw_ics TEXT NOT NULL, base_ics TEXT,
+                    summary TEXT, status TEXT, completed INTEGER NOT NULL DEFAULT 0,
+                    parent_uid TEXT, sort_order INTEGER, created INTEGER,
+                    last_modified INTEGER, due TEXT, dirty INTEGER NOT NULL DEFAULT 0,
+                    tombstone INTEGER NOT NULL DEFAULT 0, UNIQUE (list_id, uid));
+                 CREATE TABLE store_layouts (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                    builtin INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE store_categories (
+                    id INTEGER PRIMARY KEY,
+                    layout_id INTEGER NOT NULL REFERENCES store_layouts(id) ON DELETE CASCADE,
+                    slug TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL);
+                 CREATE TABLE learned_categories (
+                    name_key TEXT PRIMARY KEY, category_slug TEXT NOT NULL);
+                 INSERT INTO lists (display_name) VALUES ('Handleliste');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.user_version().unwrap(), 3);
+        assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
+        assert_eq!(store.sync_interval_secs().unwrap(), 300);
+        store.set_sync_interval_secs(60).unwrap();
+        assert_eq!(store.sync_interval_secs().unwrap(), 60);
+        assert!(store.set_sync_interval_secs(7).is_err());
+        assert_eq!(store.sync_interval_secs().unwrap(), 60);
+        store.set_sync_interval_secs(0).unwrap();
+        assert_eq!(store.sync_interval_secs().unwrap(), 0);
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.sync_interval_secs().unwrap(), 0);
+        assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
         std::fs::remove_dir_all(&dir).ok();
     }
 

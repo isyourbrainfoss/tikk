@@ -5,6 +5,7 @@ mod accounts;
 mod list_page;
 mod nav;
 mod quick_add;
+mod settings;
 mod stores_dialog;
 mod task_row;
 mod text;

@@ -17,6 +17,7 @@ use crate::sync::{self, Command, Event};
 use super::accounts as accounts_ui;
 use super::list_page::ListPage;
 use super::nav::{SelectionSource, opens_content};
+use super::settings;
 use super::stores_dialog;
 use super::text;
 
@@ -32,6 +33,7 @@ pub struct Window {
     sync_again: Rc<Cell<bool>>,
     stack: gtk::Stack,
     chrome: SyncChrome,
+    sync_timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl Window {
@@ -56,6 +58,7 @@ impl Window {
         let overlay = adw::ToastOverlay::new();
         let sync = sync::Handle::spawn();
         let sync_again = Rc::new(Cell::new(false));
+        let sync_timer = Rc::new(RefCell::new(None));
         let sync_generation = Rc::new(Cell::new(0u32));
 
         let shell = Rc::new(RefCell::new(None::<WindowParts>));
@@ -162,6 +165,7 @@ impl Window {
             sync_again: sync_again.clone(),
             stack: stack.clone(),
             chrome: chrome.clone(),
+            sync_timer: sync_timer.clone(),
         };
 
         let holder = parts.clone_handle();
@@ -236,6 +240,7 @@ impl Window {
             sync_again: self.sync_again.clone(),
             stack: self.stack.clone(),
             chrome: self.chrome.clone(),
+            sync_timer: self.sync_timer.clone(),
         }
     }
 
@@ -244,12 +249,7 @@ impl Window {
     }
 
     fn start_sync_timer(&self) {
-        let ui = self.clone_handle();
-        glib::timeout_add_local(Duration::from_secs(240), move || {
-            ui.poll_sync();
-            ui.request_sync();
-            glib::ControlFlow::Continue
-        });
+        self.clone_handle().restart_sync_timer();
         let ui = self.clone_handle();
         glib::timeout_add_local(Duration::from_millis(400), move || {
             ui.poll_sync();
@@ -274,6 +274,7 @@ struct WindowParts {
     sync_again: Rc<Cell<bool>>,
     stack: gtk::Stack,
     chrome: SyncChrome,
+    sync_timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl WindowParts {
@@ -638,12 +639,43 @@ impl WindowParts {
         );
     }
 
+    fn interval_secs(&self) -> u64 {
+        with_store(&self.store, |db| {
+            db.sync_interval_secs()
+                .unwrap_or(crate::store::DEFAULT_SYNC_INTERVAL_SECS)
+        })
+    }
+
     fn sync_if(&self, reason: sync::SyncReason) {
-        // The stored interval arrives with the settings migration. Until then
-        // the timer is the only periodic path, and it is not manual.
-        if sync::should_sync(reason, 300) {
+        if sync::should_sync(reason, self.interval_secs()) {
             self.request_sync();
         }
+    }
+
+    fn restart_sync_timer(&self) {
+        if let Some(id) = self.sync_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let secs = self.interval_secs();
+        if !sync::should_sync(sync::SyncReason::Interval, secs) {
+            return;
+        }
+        let ui = self.clone();
+        let id = glib::timeout_add_local(Duration::from_secs(secs), move || {
+            ui.poll_sync();
+            ui.sync_if(sync::SyncReason::Interval);
+            glib::ControlFlow::Continue
+        });
+        *self.sync_timer.borrow_mut() = Some(id);
+    }
+
+    fn open_settings(&self) {
+        let ui = self.clone();
+        settings::present(
+            self.window.upcast_ref(),
+            self.store.clone(),
+            Rc::new(move || ui.restart_sync_timer()),
+        );
     }
 
     fn request_sync(&self) {
@@ -870,6 +902,11 @@ fn install_actions(window: &Window) {
     let sync_action = gio::SimpleAction::new("sync", None);
     sync_action.connect_activate(move |_, _| ui.sync_if(sync::SyncReason::Button));
     window.window.add_action(&sync_action);
+
+    let ui = window.clone_handle();
+    let settings_action = gio::SimpleAction::new("settings", None);
+    settings_action.connect_activate(move |_, _| ui.open_settings());
+    window.window.add_action(&settings_action);
 }
 
 fn app_menu() -> gio::Menu {
@@ -878,6 +915,7 @@ fn app_menu() -> gio::Menu {
     menu.append(Some(text::ACCOUNTS), Some("win.accounts"));
     menu.append(Some(text::STORES), Some("win.stores"));
     menu.append(Some(text::SYNC), Some("win.sync"));
+    menu.append(Some(text::SETTINGS), Some("win.settings"));
     menu
 }
 
