@@ -10,6 +10,38 @@ This app has not been run on a phone. GNOME Online Accounts has not been tried a
 
 `Cargo.toml` sets `rust-version = "1.85"` so dependency resolution stays conservative. The practical floor is Rust 1.95, because `oo7` 0.7.3 requires it. The desk compiler is rustc 1.100.1. The Flatpak build uses `org.freedesktop.Sdk.Extension.rust-stable` 26.08. Crates were kept on versions that compiler can build (`icalendar` 0.17.6, `gtk4` 0.10, `libadwaita` 0.8, `libdav` 0.11.2). If the SDK rejects a crate, pin an older release of that crate. Do not drop `oo7` 0.7 first.
 
+## 2026-12-02 — Developer name in Bazaar is isyourbrainfoss
+
+### What
+
+The AppStream `<developer>` name is `isyourbrainfoss` (lowercase), so Bazaar shows that under the app title. The developer id is unchanged: `io.github.isyourbrainfoss`. Cargo authors, the iCalendar `PRODID`, and other in-app strings are left as they are.
+
+### Why
+
+The signed Flatpak repo's other apps should all show the same developer name in Bazaar. This metainfo had `Isyour Brainfoss`.
+
+### Files
+
+- `data/io.github.isyourbrainfoss.Tikk.metainfo.xml.in`
+- `CHANGELOG.md`
+- `docs/AVVIK.md`
+
+### sha256
+
+| File | sha256 |
+| --- | --- |
+| `data/io.github.isyourbrainfoss.Tikk.metainfo.xml.in` | `178b20d6b056e80d38bce68356ef918b2d83b722cb0b81489adf0f7894ed3939` |
+
+Also added to the table at the bottom of this file.
+
+### Off switch
+
+None.
+
+### Rollback
+
+Revert this entry's commit.
+
 ## 2026-12-02 — Calendar text is patched, not rebuilt
 
 ### What
