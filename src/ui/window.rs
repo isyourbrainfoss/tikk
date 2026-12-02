@@ -973,6 +973,11 @@ fn capture_size() -> Option<(i32, i32)> {
 }
 
 fn schedule_capture(window: &Window) {
+    // No animations while capturing: on a fast machine the PNG was written
+    // in the middle of the phone's slide from Lists to the list.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
     let ui = window.clone_handle();
     glib::timeout_add_local_once(Duration::from_millis(300), move || {
         if let Ok(name) = std::env::var("TIKK_CAPTURE_LIST") {
