@@ -70,6 +70,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.3.1" date="2026-12-02">
+      <description>
+        <p>
+          The developer name in software centres is isyourbrainfoss.
+          New tasks use the same name in PRODID.
+        </p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-02">
       <description>
         <p>

@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 — 2026-12-02
 
-- The AppStream developer name shown in Bazaar is `isyourbrainfoss`.
+- The AppStream developer name shown in Bazaar is `isyourbrainfoss`. The About-related Cargo authors and the PRODID on newly written tasks use the same name (`-//isyourbrainfoss//Tikk//EN`).
 
 ## 0.3.0 — 2026-12-02
 
