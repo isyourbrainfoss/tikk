@@ -238,7 +238,7 @@ Revert the list page and the window. Schema 2 still opens: `show_completed` defa
 
 ### What
 
-`TIKK_CAPTURE_VIEW` forces a frame after the window is the right size: `syncing`, `synced`, `error`, `menu`, `settings`, `lists`, or `lists-synced`. The startup sync is skipped while `TIKK_CAPTURE` is set, so it does not clear that line. The menu popover is a separate surface; the capture draws it onto the window snapshot using its bounds. A phone capture exits if the Handleliste title is ellipsized. `build-aux/screenshots.sh` writes the plain grid plus these states. The sync mark is a drawn arc rather than `GtkSpinner`: a window snapshot leaves a CSS spinner blank, and the arc still turns every 80 ms while a sync runs.
+`TIKK_CAPTURE_VIEW` forces a frame after the window is the right size: `syncing`, `synced`, `error`, `menu`, `settings`, `lists`, or `lists-synced`. The startup sync is skipped while `TIKK_CAPTURE` is set, so it does not clear that line. The menu popover is a separate surface; the capture draws it onto the window snapshot. When GTK will not report the popover's bounds inside the window, it is placed under the menu button using the popover's own size. A phone capture exits if the Handleliste title is ellipsized. `build-aux/screenshots.sh` writes the plain grid plus these states. The sync mark is a drawn arc rather than `GtkSpinner`: a window snapshot leaves a CSS spinner blank, and the arc still turns every 80 ms while a sync runs.
 
 ### Why
 
@@ -512,7 +512,7 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
 | `src/ui/list_page.rs` | `a405e7dc09cbd8187b15c402a0f89ca0a8f43ee831d3af1caf90c53dcbff0cfd` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
-| `src/ui/window.rs` | `746b9c34a4f33e3e268fce47b692d034f5418c04344f21a1fe119e40e7334893` |
+| `src/ui/window.rs` | `9cbb68d778e74a2d0c93355553e9f8be946226c4897d27bf9891775af8e753e9` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
 | `src/ui/text.rs` | `e785e49060af1b21bb3c8e2bcad1aea9abfdf1c94e9a1427ecac9707bec7b353` |
 | `src/ui/settings.rs` | `f9a13550c94917feb5f119b66f5365a0eb0e11a394e2f25bfdcb3ff4b0635688` |

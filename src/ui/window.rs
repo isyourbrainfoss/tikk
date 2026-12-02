@@ -877,16 +877,12 @@ impl WindowParts {
             }
             return Ok(());
         }
-        let Some(bounds) = popover.compute_bounds(&self.window) else {
-            return Err("content menu popover has no bounds in the window".to_string());
+        // On some GTK builds the popover is its own native, so it has no
+        // bounds inside the window. Fall back to the menu button, which is.
+        let bounds = match popover.compute_bounds(&self.window) {
+            Some(bounds) if bounds.width() >= 2.0 && bounds.height() >= 2.0 => bounds,
+            _ => self.menu_fallback_bounds(&popover)?,
         };
-        if bounds.width() < 2.0 || bounds.height() < 2.0 {
-            return Err(format!(
-                "content menu bounds are {:.0}x{:.0}",
-                bounds.width(),
-                bounds.height()
-            ));
-        }
         let paintable = gtk::WidgetPaintable::new(Some(&popover));
         snapshot.save();
         snapshot.translate(&gtk::graphene::Point::new(bounds.x(), bounds.y()));
@@ -898,6 +894,32 @@ impl WindowParts {
         );
         snapshot.restore();
         Ok(())
+    }
+
+    fn menu_fallback_bounds(&self, popover: &gtk::Popover) -> Result<gtk::graphene::Rect, String> {
+        let Some(button) = self.content_menu.compute_bounds(&self.window) else {
+            return Err("content menu button has no bounds".to_string());
+        };
+        let (mut width, mut height) = (popover.width(), popover.height());
+        if width < 2 || height < 2 {
+            let (_, natural_w, _, _) = popover.measure(gtk::Orientation::Horizontal, -1);
+            let (_, natural_h, _, _) =
+                popover.measure(gtk::Orientation::Vertical, natural_w.max(1));
+            width = natural_w;
+            height = natural_h;
+        }
+        if width < 2 || height < 2 {
+            return Err(format!("content menu size is {width}x{height}"));
+        }
+        let width = width as f32;
+        let height = height as f32;
+        let x = (button.x() + button.width() - width).max(0.0);
+        let mut y = button.y() + button.height();
+        let window_h = self.window.height() as f32;
+        if y + height > window_h {
+            y = (button.y() - height).max(0.0);
+        }
+        Ok(gtk::graphene::Rect::new(x, y, width, height))
     }
 
     fn apply_capture_view(&self) {
