@@ -1,7 +1,8 @@
 name: Rust and Flatpak
 on:
   push:
-    branches: [main]
+    # mvp is included because pull requests against main do not stay open for this branch.
+    branches: [main, mvp]
     # A v* tag builds both arches and publishes them to the shared signed Flatpak repo.
     tags: ['v*']
   pull_request:

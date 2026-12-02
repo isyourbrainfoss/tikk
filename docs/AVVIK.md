@@ -4,6 +4,8 @@ Deviations and decisions for Tikk. Each entry records what changed, why, which f
 
 The app id is `io.github.isyourbrainfoss.Tikk`. The binary is `tikk`. The developer id is `io.github.isyourbrainfoss`.
 
+A safety snapshot job on this desk also runs `git push origin mvp:main`. That fast-forward is what updated `main` and made GitHub mark pull request 1 merged. The workflow therefore also runs on a push to `mvp`, so a later fix still starts CI. This session's own pushes are `git push origin mvp` only.
+
 This app has not been run on a phone. GNOME Online Accounts has not been tried against a real session bus on a device. The Flatpak secret portal has not been tried inside a Flatpak. Meson and the screenshot harness were not run on this desk: `meson`, `ninja`, and `xvfb-run` are not installed, and installing packages needs a password that was not available. CI (Ubuntu) runs fmt, clippy, the unit tests, appstream and desktop-file validation, the GTK scroll self-test, and the screenshots. The PNG files in `screenshots/` are produced there and committed back.
 
 `Cargo.toml` sets `rust-version = "1.85"` so dependency resolution stays conservative. The practical floor is Rust 1.95, because `oo7` 0.7.3 requires it. The desk compiler is rustc 1.100.1. The Flatpak build uses `org.freedesktop.Sdk.Extension.rust-stable` 26.08. Crates were kept on versions that compiler can build (`icalendar` 0.17.6, `gtk4` 0.10, `libadwaita` 0.8, `libdav` 0.11.2). If the SDK rejects a crate, pin an older release of that crate. Do not drop `oo7` 0.7 first.
