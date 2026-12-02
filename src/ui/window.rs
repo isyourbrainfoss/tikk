@@ -33,6 +33,7 @@ pub struct Window {
     stack: gtk::Stack,
     chrome: SyncChrome,
     sync_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    content_menu: gtk::MenuButton,
 }
 
 impl Window {
@@ -159,6 +160,7 @@ impl Window {
             stack: stack.clone(),
             chrome: chrome.clone(),
             sync_timer: sync_timer.clone(),
+            content_menu: content_menu.clone(),
         };
 
         let holder = parts.clone_handle();
@@ -202,10 +204,14 @@ impl Window {
         install_actions(&parts);
         parts.reload_lists(None);
         parts.start_sync_timer();
-        glib::timeout_add_local_once(Duration::from_secs(1), {
-            let ui = parts.clone_handle();
-            move || ui.sync_if(sync::SyncReason::Startup)
-        });
+        // A capture forces the status line itself. The startup sync would
+        // replace that a second later, and with no account it clears it.
+        if std::env::var_os("TIKK_CAPTURE").is_none() {
+            glib::timeout_add_local_once(Duration::from_secs(1), {
+                let ui = parts.clone_handle();
+                move || ui.sync_if(sync::SyncReason::Startup)
+            });
+        }
 
         if std::env::var("TIKK_CAPTURE").is_ok() {
             schedule_capture(&parts);
@@ -231,6 +237,7 @@ impl Window {
             stack: self.stack.clone(),
             chrome: self.chrome.clone(),
             sync_timer: self.sync_timer.clone(),
+            content_menu: self.content_menu.clone(),
         }
     }
 
@@ -269,6 +276,7 @@ struct WindowParts {
     stack: gtk::Stack,
     chrome: SyncChrome,
     sync_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    content_menu: gtk::MenuButton,
 }
 
 impl WindowParts {
@@ -840,6 +848,7 @@ impl WindowParts {
             width as f64,
             height as f64,
         );
+        self.composite_menu(&snapshot)?;
         let node = snapshot
             .to_node()
             .ok_or_else(|| "empty snapshot".to_string())?;
@@ -850,6 +859,85 @@ impl WindowParts {
         let texture = renderer.render_texture(&node, None);
         texture.save_to_png(path).map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// A menu popover is its own surface, so a snapshot of the window leaves
+    /// it out. Draw it on top when it is open.
+    fn composite_menu(&self, snapshot: &gtk::Snapshot) -> Result<(), String> {
+        let want = std::env::var("TIKK_CAPTURE_VIEW").ok().as_deref() == Some("menu");
+        let Some(popover) = self.content_menu.popover() else {
+            if want {
+                return Err("content menu has no popover".to_string());
+            }
+            return Ok(());
+        };
+        if !popover.is_visible() {
+            if want {
+                return Err("content menu did not open".to_string());
+            }
+            return Ok(());
+        }
+        let Some(bounds) = popover.compute_bounds(&self.window) else {
+            return Err("content menu popover has no bounds in the window".to_string());
+        };
+        if bounds.width() < 2.0 || bounds.height() < 2.0 {
+            return Err(format!(
+                "content menu bounds are {:.0}x{:.0}",
+                bounds.width(),
+                bounds.height()
+            ));
+        }
+        let paintable = gtk::WidgetPaintable::new(Some(&popover));
+        snapshot.save();
+        snapshot.translate(&gtk::graphene::Point::new(bounds.x(), bounds.y()));
+        gtk::gdk::prelude::PaintableExt::snapshot(
+            &paintable,
+            snapshot,
+            f64::from(bounds.width()),
+            f64::from(bounds.height()),
+        );
+        snapshot.restore();
+        Ok(())
+    }
+
+    fn apply_capture_view(&self) {
+        let Ok(view) = std::env::var("TIKK_CAPTURE_VIEW") else {
+            return;
+        };
+        match view.as_str() {
+            "lists" => {
+                self.split.set_show_content(false);
+            }
+            "lists-synced" => {
+                self.split.set_show_content(false);
+                self.chrome.mark_synced();
+            }
+            "syncing" => self.chrome.set_syncing(true),
+            "synced" => self.chrome.mark_synced(),
+            "error" => self
+                .chrome
+                .show_error(&text::sync_failed("ingen kontakt med serveren")),
+            "menu" => self.content_menu.popup(),
+            "settings" => self.open_settings(),
+            "" => {}
+            other => {
+                eprintln!("tikk: unknown TIKK_CAPTURE_VIEW {other}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    fn ensure_title_fits(&self) {
+        let phone = self.window.width() < 600;
+        let showing_list = !self.split.is_collapsed() || self.split.shows_content();
+        if phone
+            && showing_list
+            && self.chrome.content_title.text().as_str() == "Handleliste"
+            && self.chrome.content_title.layout().is_ellipsized()
+        {
+            eprintln!("tikk: Handleliste is ellipsized at phone width");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -1049,8 +1137,11 @@ struct SyncChrome {
     content_title: gtk::Label,
     sidebar_status: gtk::Label,
     content_status: gtk::Label,
-    sidebar_spinner: gtk::Spinner,
-    content_spinner: gtk::Spinner,
+    sidebar_spinner: gtk::DrawingArea,
+    content_spinner: gtk::DrawingArea,
+    sidebar_angle: Rc<Cell<f32>>,
+    content_angle: Rc<Cell<f32>>,
+    spin_timer: Rc<RefCell<Option<glib::SourceId>>>,
     sidebar_banner: adw::Banner,
     content_banner: adw::Banner,
     pending: Rc<Cell<u32>>,
@@ -1062,8 +1153,9 @@ struct SyncChrome {
 
 impl SyncChrome {
     fn new() -> Self {
-        let (sidebar_heading, _, sidebar_status, sidebar_spinner) = heading(text::LISTS);
-        let (content_heading, content_title, content_status, content_spinner) =
+        let (sidebar_heading, _, sidebar_status, sidebar_spinner, sidebar_angle) =
+            heading(text::LISTS);
+        let (content_heading, content_title, content_status, content_spinner, content_angle) =
             heading(text::TASKS);
         Self {
             sidebar_heading,
@@ -1073,6 +1165,9 @@ impl SyncChrome {
             content_status,
             sidebar_spinner,
             content_spinner,
+            sidebar_angle,
+            content_angle,
+            spin_timer: Rc::new(RefCell::new(None)),
             sidebar_banner: status_banner(),
             content_banner: status_banner(),
             pending: Rc::new(Cell::new(0)),
@@ -1087,16 +1182,34 @@ impl SyncChrome {
         self.syncing.set(active);
         for spinner in [&self.sidebar_spinner, &self.content_spinner] {
             spinner.set_visible(active);
-            if active {
-                spinner.start();
-            } else {
-                spinner.stop();
-            }
+            spinner.queue_draw();
         }
         if active {
             self.saw_error.set(false);
             self.set_status(text::SYNCING, false);
+            self.spin();
+        } else if let Some(id) = self.spin_timer.borrow_mut().take() {
+            id.remove();
         }
+    }
+
+    fn spin(&self) {
+        if self.spin_timer.borrow().is_some() {
+            return;
+        }
+        let ui = self.clone();
+        let id = glib::timeout_add_local(Duration::from_millis(80), move || {
+            if !ui.syncing.get() {
+                return glib::ControlFlow::Break;
+            }
+            for angle in [&ui.sidebar_angle, &ui.content_angle] {
+                angle.set((angle.get() + 0.7) % std::f32::consts::TAU);
+            }
+            ui.sidebar_spinner.queue_draw();
+            ui.content_spinner.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        *self.spin_timer.borrow_mut() = Some(id);
     }
 
     fn show_error(&self, message: &str) {
@@ -1149,7 +1262,15 @@ impl SyncChrome {
     }
 }
 
-fn heading(initial: &str) -> (gtk::Box, gtk::Label, gtk::Label, gtk::Spinner) {
+fn heading(
+    initial: &str,
+) -> (
+    gtk::Box,
+    gtk::Label,
+    gtk::Label,
+    gtk::DrawingArea,
+    Rc<Cell<f32>>,
+) {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("tikk-heading");
     root.set_valign(gtk::Align::Center);
@@ -1166,9 +1287,44 @@ fn heading(initial: &str) -> (gtk::Box, gtk::Label, gtk::Label, gtk::Spinner) {
     // The line is always this tall, empty or not, so the header does not grow
     // when a sync starts or finishes.
     line.set_size_request(-1, 18);
-    let spinner = gtk::Spinner::new();
+    // GtkSpinner is a CSS animation. A window snapshot (how the screenshots
+    // are taken, and how a still frame is saved) leaves that animation blank.
+    // This arc is drawn into the snapshot, and the timer above turns it.
+    let angle = Rc::new(Cell::new(0.8f32));
+    let spinner = gtk::DrawingArea::new();
+    spinner.set_size_request(16, 16);
+    spinner.set_valign(gtk::Align::Center);
     spinner.set_visible(false);
     spinner.set_tooltip_text(Some(text::SYNCING));
+    let angle_for_draw = angle.clone();
+    spinner.set_draw_func(move |area, cr, width, height| {
+        let cx = f64::from(width) / 2.0;
+        let cy = f64::from(height) / 2.0;
+        let radius = (f64::from(width.min(height)) / 2.0) - 1.5;
+        if radius <= 0.0 {
+            return;
+        }
+        let fg = area.color();
+        cr.set_line_width(2.0);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_source_rgba(
+            f64::from(fg.red()),
+            f64::from(fg.green()),
+            f64::from(fg.blue()),
+            0.28,
+        );
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        cr.set_source_rgba(
+            f64::from(fg.red()),
+            f64::from(fg.green()),
+            f64::from(fg.blue()),
+            0.95,
+        );
+        let start = f64::from(angle_for_draw.get());
+        cr.arc(cx, cy, radius, start, start + 1.9);
+        let _ = cr.stroke();
+    });
     let status = gtk::Label::new(None);
     status.add_css_class("dim-label");
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -1178,7 +1334,7 @@ fn heading(initial: &str) -> (gtk::Box, gtk::Label, gtk::Label, gtk::Spinner) {
     line.append(&status);
     root.append(&title);
     root.append(&line);
-    (root, title, status, spinner)
+    (root, title, status, spinner, angle)
 }
 
 fn status_banner() -> adw::Banner {
@@ -1244,12 +1400,26 @@ fn schedule_capture(window: &Window) {
                     std::process::exit(1);
                 }
             }
-            let path = std::env::var("TIKK_CAPTURE").unwrap_or_default();
-            if let Err(err) = ui.capture(std::path::Path::new(&path)) {
-                eprintln!("tikk: capture failed: {err}");
-                std::process::exit(1);
-            }
-            ui.window.close();
+            ui.apply_capture_view();
+            // The menu and the settings dialog need a frame before they have
+            // a size. Four ticks is enough with animations off.
+            let ui = ui.clone();
+            let ticks = Rc::new(Cell::new(0u8));
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                let tick = ticks.get();
+                ticks.set(tick.saturating_add(1));
+                if tick < 4 {
+                    return glib::ControlFlow::Continue;
+                }
+                ui.ensure_title_fits();
+                let path = std::env::var("TIKK_CAPTURE").unwrap_or_default();
+                if let Err(err) = ui.capture(std::path::Path::new(&path)) {
+                    eprintln!("tikk: capture failed: {err}");
+                    std::process::exit(1);
+                }
+                // A settings dialog keeps the window alive after close().
+                std::process::exit(0);
+            });
             glib::ControlFlow::Break
         });
     });

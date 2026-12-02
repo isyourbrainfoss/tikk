@@ -56,6 +56,18 @@
       <caption>A store-sorted shopping list on the desktop</caption>
       <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/desktop-1280x800-handleliste-light.png</image>
     </screenshot>
+    <screenshot>
+      <caption>Syncing, with the status under the list title</caption>
+      <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/phone-360x720-handleliste-light-syncing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The menu: list actions, then Synkroniser nå and settings</caption>
+      <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/phone-360x720-handleliste-light-menu.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The sync interval in Settings</caption>
+      <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/phone-360x720-handleliste-light-settings.png</image>
+    </screenshot>
   </screenshots>
   <releases>
     <release version="0.2.0" date="2026-12-02">
