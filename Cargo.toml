@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
 description = "Adaptive GTK tasks and shopping lists"
-authors = ["Isyour Brainfoss"]
+authors = ["isyourbrainfoss"]
 repository = "https://github.com/isyourbrainfoss/tikk"
 
 [features]
