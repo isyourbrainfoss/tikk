@@ -552,6 +552,14 @@ impl Handle {
         }
     }
 
+    pub fn command_sender(&self) -> async_channel::Sender<Command> {
+        self.commands.clone()
+    }
+
+    pub fn event_receiver(&self) -> async_channel::Receiver<Event> {
+        self.events.clone()
+    }
+
     pub fn try_event(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }

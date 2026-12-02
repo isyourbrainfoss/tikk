@@ -1,0 +1,40 @@
+/* GTK 4.12 / libadwaita 1.5. No color-mix(), no :root. */
+
+.task-row {
+  min-height: 56px;
+  padding: 4px 8px;
+}
+
+.task-check {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px;
+}
+
+.task-title {
+  font-size: 1.05rem;
+}
+
+.struck {
+  text-decoration-line: line-through;
+}
+
+.quick-add {
+  min-height: 48px;
+  margin: 6px 8px;
+  padding: 4px 8px;
+}
+
+.done-toggle {
+  min-height: 48px;
+  margin: 4px 8px;
+}
+
+.list-row {
+  min-height: 56px;
+  padding: 8px 12px;
+}
+
+.sidebar-title {
+  font-weight: 600;
+}

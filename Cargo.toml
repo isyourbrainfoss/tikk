@@ -22,7 +22,6 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "webpki-tokio", "ring"] }
 http-body-util = "0.1"
-tower = "0.5"
 tower-http = { version = "0.6", features = ["auth"] }
 http = "1"
 async-channel = "2"
