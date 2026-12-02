@@ -368,6 +368,48 @@ impl Store {
         Ok(())
     }
 
+    /// Reorder open top-level tasks by a store layout and remember that store.
+    /// Subtasks stay under their parent. Returns how many tasks were rewritten.
+    pub fn sort_list_by_store(&self, list_id: i64, store_name: &str) -> Result<usize, StoreError> {
+        let layout = self
+            .layout_by_name(store_name)?
+            .ok_or_else(|| StoreError(format!("no store named {store_name}")))?;
+        let tasks = self.tasks(list_id)?;
+        let learned = self.learned_categories()?;
+        let open: Vec<crate::model::FlatTask> = tasks
+            .iter()
+            .filter(|task| !task_is_closed(task))
+            .map(|task| crate::model::FlatTask {
+                id: task.id,
+                uid: task.uid.clone(),
+                parent_uid: task.parent_uid.clone(),
+                sort_order: task.sort_order,
+                created_unix: task.created,
+                dtstamp_unix: None,
+                summary: task.summary.clone(),
+                completed: false,
+            })
+            .collect();
+        let tree = crate::model::build_tree(&open);
+        let inputs: Vec<crate::stores::SortInput> = tree
+            .iter()
+            .filter_map(|node| {
+                let task = tasks.iter().find(|task| task.id == node.id)?;
+                Some(crate::stores::SortInput {
+                    id: task.id,
+                    summary: task.summary.clone(),
+                    sort_order: task.sort_order,
+                })
+            })
+            .collect();
+        let changes = crate::stores::plan_store_sort(&inputs, &layout, &learned);
+        for (id, order) in &changes {
+            self.set_sort_order(*id, *order)?;
+        }
+        self.set_store_name(list_id, Some(layout.name.as_str()))?;
+        Ok(changes.len())
+    }
+
     pub fn open_count(&self, list_id: i64) -> Result<i64, StoreError> {
         self.conn
             .query_row(
@@ -1083,6 +1125,14 @@ struct Columns {
     due: Option<String>,
 }
 
+fn task_is_closed(task: &Task) -> bool {
+    task.completed
+        || task
+            .status
+            .as_deref()
+            .is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"))
+}
+
 fn columns(raw: &str) -> Result<Columns, StoreError> {
     let todo = ics::first_todo(raw)?;
     Ok(Columns {
@@ -1402,6 +1452,40 @@ mod tests {
         store.set_list_href(id, "/cal/shop/").unwrap();
         assert!(store.attach_account(id, account).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sort_list_by_store_orders_aisles_and_leaves_subtasks() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Handleliste", None).unwrap();
+        store.create_task(list, "2 l melk", None, Some(0)).unwrap();
+        store.create_task(list, "Banan", None, Some(1)).unwrap();
+        store
+            .create_task(list, "Toalettpapir", None, Some(2))
+            .unwrap();
+        let cheese = store.create_task(list, "Ost", None, Some(3)).unwrap();
+        let gulost = store
+            .create_task(list, "Gulost", Some(&cheese.uid), Some(4))
+            .unwrap();
+        let moved = store.sort_list_by_store(list, "Coop Mega").unwrap();
+        assert!(moved >= 2);
+        let tasks = store.tasks(list).unwrap();
+        let order_of = |name: &str| {
+            tasks
+                .iter()
+                .find(|task| task.summary == name)
+                .and_then(|task| task.sort_order)
+                .unwrap()
+        };
+        assert!(order_of("Banan") < order_of("2 l melk"));
+        assert!(order_of("2 l melk") < order_of("Toalettpapir"));
+        assert_eq!(store.task(gulost.id).unwrap().sort_order, Some(4));
+        assert_eq!(
+            store.list(list).unwrap().store_name.as_deref(),
+            Some("Coop Mega")
+        );
+        assert_eq!(store.sort_list_by_store(list, "Coop Mega").unwrap(), 0);
+        assert!(store.sort_list_by_store(list, "No such shop").is_err());
     }
 
     #[test]
