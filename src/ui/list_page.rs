@@ -951,28 +951,6 @@ impl ListPage {
             for (id, sort) in changes {
                 db.set_sort_order(id, sort).map_err(|_| ())?;
             }
-            if let Some(name) = db.list(list_id).ok().and_then(|list| list.store_name)
-                && zone != DropZone::Into
-                && let Some(layout) = db.layout_by_name(&name).ok().flatten()
-            {
-                let learned = db.learned_categories().unwrap_or_default();
-                let chain = stores::ChainCategorizer {
-                    learned,
-                    keywords: stores::KeywordCategorizer,
-                };
-                let items = [stores::ItemText {
-                    text: target_task.summary.clone(),
-                }];
-                if let Some(category) = chain
-                    .categorize(&items, &layout)
-                    .into_iter()
-                    .next()
-                    .flatten()
-                    && let Some(aisle) = layout.categories.get(category.0)
-                {
-                    let _ = db.learn_category(&source_task.summary, &aisle.slug);
-                }
-            }
             Ok(())
         });
         if applied.is_ok() {

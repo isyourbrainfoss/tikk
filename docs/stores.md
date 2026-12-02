@@ -24,7 +24,7 @@ pub trait Categorizer {
 
 `KeywordCategorizer` strips a leading quantity (`2 l melk`, `3x yoghurt`, `500 g kjøttdeig`), lowercases, and folds æ/ø/å and common accents. A keyword shorter than 4 characters matches a whole token, so `ris` does not match inside `frisk`. A keyword of 4 or more characters may match a prefix or a suffix (`lettmelk` ends with `melk`). Five or more may match inside the name. The longest match wins. The dictionary has several hundred Norwegian grocery names, including plurals, compounds, and a few brands (Norvegia, Bremykt).
 
-`LearnedCategorizer` is not a separate type. `ChainCategorizer` looks up the folded item name in the learned map first. If that slug exists in the current layout, it wins over the dictionary. Set category in the row menu writes that map. After a list has a store, dragging an item onto a sibling also learns the target item's aisle for the item you dragged.
+`LearnedCategorizer` is not a separate type. `ChainCategorizer` looks up the folded item name in the learned map first. If that slug exists in the current layout, it wins over the dictionary. Set category in the row menu writes that map. Dragging an item only changes sibling order. It does not learn the aisle of the row it lands next to, so a banana dropped among household items stays a banana.
 
 `UnconfiguredBot` implements `Categorizer` and returns `None` for every item. That is the extension point for a later bot. It does not call the network and it has no API key. A bot would implement the same trait, do its work inside `categorize_async`, and sit in front of `ChainCategorizer`. Until that exists, unknown items stay in Annet.
 

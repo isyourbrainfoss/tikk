@@ -234,6 +234,33 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — A drag does not re-file the aisle
+
+### What
+
+Dropping an item among another aisle's items used to call `learn_category` with the target row's aisle. A banana dropped under household goods then sorted as household goods forever. The drop now writes `X-APPLE-SORT-ORDER` only. Set category in the row menu is still the way to learn an aisle. Making the item a subtask (`DropZone::Into`) never learned an aisle, and that is unchanged.
+
+### Why
+
+The owner sorted a list by store and dragged Banan among Husholdning. The item stayed under that heading after the next rebuild, because the learned map wins over the grocery dictionary.
+
+### Files
+
+- `src/ui/list_page.rs`
+- `docs/stores.md`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+None. Set category still writes the learned map.
+
+### Rollback
+
+Revert this commit. A drop onto a sibling learns that sibling's aisle again.
+
 ## 2026-12-02 — One header menu
 
 ### What
@@ -400,7 +427,7 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/sync/policy.rs` | `7f37332968c4c7712fbff30e2523d975fddfd699297d33d0926b41237f74e1e5` |
 | `src/sync/mod.rs` | `d08e1f85e2a85fff2890f70e96e485cf3260b41f0374a7d332168948752c5a84` |
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
-| `src/ui/list_page.rs` | `632332f4c816cf0cf85f971a6ea974a230bc7a0272bbbfb2882c5ad07d2fafcc` |
+| `src/ui/list_page.rs` | `a405e7dc09cbd8187b15c402a0f89ca0a8f43ee831d3af1caf90c53dcbff0cfd` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
 | `src/ui/window.rs` | `e6ce47c953a821c7c48fac876cd18b2a8e1035cf0f7e493be89b15cd4f4c2348` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |

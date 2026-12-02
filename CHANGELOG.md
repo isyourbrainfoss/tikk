@@ -2,6 +2,7 @@
 
 ## 0.3.0 — unreleased
 
+- Dragging an item next to another aisle no longer re-files it into that aisle. Order still changes. The category changes only from Set category.
 - One menu in the header. The list title stays whole at phone width. Synkroniser nå, accounts, stores, and settings are in that menu on the lists page and inside a list. The list actions (rename, show completed, sort by store, move to an account, delete) are in the same menu when a list is open, and still on each row in the sidebar.
 - Sync status sits in both headers: a spinner and «Synkroniserer…» while it runs, «Synkronisert nå» or «Synkronisert for 3 min siden» afterwards, and the Norwegian error text if it fails. The status line keeps its height, and the error banner is an overlay, so the list does not jump. The relative time updates every minute.
 - The sync interval is a setting: Manuelt, 1 min, 5 min, 15 min, 30 min, or 1 time. The default is 5 minutes. It is stored in SQLite (schema 3, `settings` table, no passwords) and takes effect without a restart. Manual syncs on the button, at startup, and after edits.
