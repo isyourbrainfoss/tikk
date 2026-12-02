@@ -235,7 +235,7 @@ pub fn new_todo(uid: &str, summary: &str, now: &str) -> String {
         .append_property(Property::new("VERSION", "2.0"))
         .append_property(Property::new("PRODID", "-//Isyour Brainfoss//Tikk//EN"));
     calendar.push(todo);
-    calendar.to_string()
+    fold_calendar(&calendar.to_string())
 }
 
 pub(crate) fn parse_tree(raw: &str) -> Result<Vec<Comp>, IcsError> {
@@ -427,8 +427,88 @@ fn format_line(name: &str, params: &[(&str, &str)], value: &str, nl: &str) -> St
     }
     line.push(':');
     line.push_str(&escape_text(value));
-    line.push_str(nl);
-    line
+    fold_line(&line, nl)
+}
+
+/// RFC 5545 §3.1. A content line is at most 75 octets, not counting the break.
+/// Continuation lines start with one space. Cuts stay on UTF-8 boundaries.
+pub fn fold_line(content: &str, nl: &str) -> String {
+    const LIMIT: usize = 75;
+    let bytes = content.as_bytes();
+    if bytes.len() <= LIMIT {
+        return format!("{content}{nl}");
+    }
+    let mut out = String::new();
+    let mut start = 0;
+    let mut budget = LIMIT;
+    while start < bytes.len() {
+        let mut end = (start + budget).min(bytes.len());
+        if end < bytes.len() {
+            while end > start && bytes[end] & 0b1100_0000 == 0b1000_0000 {
+                end -= 1;
+            }
+            if end == start {
+                end = (start + 1).min(bytes.len());
+                while end < bytes.len() && bytes[end] & 0b1100_0000 == 0b1000_0000 {
+                    end += 1;
+                }
+            }
+        }
+        if start > 0 {
+            out.push(' ');
+        }
+        let piece = String::from_utf8_lossy(&bytes[start..end]);
+        out.push_str(&piece);
+        out.push_str(nl);
+        start = end;
+        budget = LIMIT - 1;
+    }
+    out
+}
+
+/// Fold any physical line that a new calendar writer left too long.
+pub fn fold_calendar(raw: &str) -> String {
+    let nl = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(raw.len());
+    for physical in split_physical(raw) {
+        if physical.len() <= 75 {
+            out.push_str(physical);
+            out.push_str(nl);
+        } else {
+            out.push_str(&fold_line(physical, nl));
+        }
+    }
+    out
+}
+
+fn split_physical(raw: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\n' {
+            let mut end = index;
+            if end > start && bytes[end - 1] == b'\r' {
+                end -= 1;
+            }
+            lines.push(&raw[start..end]);
+            index += 1;
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if start < raw.len() {
+        let mut end = raw.len();
+        if end > start && raw.as_bytes()[end - 1] == b'\r' {
+            end -= 1;
+        }
+        if end > start {
+            lines.push(&raw[start..end]);
+        }
+    }
+    lines
 }
 
 fn escape_text(value: &str) -> String {
@@ -877,6 +957,36 @@ mod tests {
         let single = fixture("nextcloud-tasks.ics");
         let kept = tasks_from_resource(&single).unwrap();
         assert_eq!(kept, vec![single]);
+    }
+
+    #[test]
+    fn new_text_folds_at_75_octets_on_utf8_boundaries() {
+        let word = "æ";
+        let summary = word.repeat(80);
+        let raw = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:fold@tikk\nSUMMARY:x\nEND:VTODO\nEND:VCALENDAR\n";
+        let edited = set_summary(raw, &summary, NOW).unwrap();
+        for physical in split_physical(&edited) {
+            assert!(
+                physical.len() <= 75,
+                "line is {} octets: {physical}",
+                physical.len()
+            );
+            assert!(std::str::from_utf8(physical.as_bytes()).is_ok());
+        }
+        assert!(edited.contains("\n "));
+        assert_eq!(first_todo(&edited).unwrap().summary, summary);
+
+        let crlf = raw.replace('\n', "\r\n");
+        let edited = set_summary(&crlf, &summary, NOW).unwrap();
+        assert!(edited.contains("\r\n "));
+        assert!(
+            !edited.replace("\r\n", "").contains('\n'),
+            "a CRLF calendar gained a bare LF"
+        );
+        for physical in split_physical(&edited) {
+            assert!(physical.len() <= 75, "{}", physical.len());
+        }
+        assert_eq!(first_todo(&edited).unwrap().summary, summary);
     }
 
     #[test]

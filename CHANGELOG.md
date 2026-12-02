@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 — unreleased
+
+- Newly written iCalendar lines fold at 75 octets, on UTF-8 character boundaries (RFC 5545 §3.1).
+
 ## 0.1.0 — unreleased
 
 - Several lists, nested subtasks, and a quick-add field that stays focused.
