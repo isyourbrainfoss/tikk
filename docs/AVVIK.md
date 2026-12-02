@@ -4,7 +4,7 @@ Deviations and decisions for Tikk. Each entry records what changed, why, which f
 
 The app id is `io.github.isyourbrainfoss.Tikk`. The binary is `tikk`. The developer id is `io.github.isyourbrainfoss`.
 
-A safety snapshot job on this desk also runs `git push origin mvp:main`. That fast-forward is what updated `main` and made GitHub mark pull request 1 merged. The workflow therefore also runs on a push to `mvp`, so a later fix still starts CI. This session's own pushes are `git push origin mvp` only.
+A safety snapshot job on this desk also runs `git push origin mvp:main`. That fast-forward is what updated `main` and made GitHub mark pull request 1 merged. The workflow therefore also runs on a push to `mvp`, so a later fix still starts CI. This session pushes `mvp`, and fast-forwards `main` only after a fully green CI run on `mvp`.
 
 This app has not been run on a phone. GNOME Online Accounts has not been tried against a real session bus on a device. The Flatpak secret portal has not been tried inside a Flatpak. `meson`, `ninja`, and `xvfb-run` are not installed on this desk, and installing packages needs a password that was not available. The scroll self-test and the screenshots were run here on the existing display (`GDK_BACKEND=x11`). Sway tiles every window, so when `SWAYSOCK` is set the capture floats the Tikk window at `TIKK_SIZE` and exits if the size is still more than 16 px off. Under Xvfb the realized window is about 10 px smaller than the request (360×720 came back 350×710 on the Ubuntu runner). The PNGs in `screenshots/` were taken on this desk and are 360×720 and 1280×800. CI runs the same binary under Xvfb, plus fmt, clippy, the unit tests, and appstream and desktop-file validation.
 
@@ -47,6 +47,8 @@ None.
 Revert the iCalendar module. Existing rows keep the `raw_ics` already stored.
 
 ## 2026-12-02 — Check-off stays put, then moves to Done
+
+Superseded for what the user sees by "Checked items leave, and the list does not follow focus" below. The database write still waits for the toast. The always-visible Done section is gone.
 
 ### What
 
@@ -144,7 +146,9 @@ A new list is attached to the first account when one exists, with a null href, s
 
 Deleting a list that has an href sets `deleted` and does not send `DELETE` for the collection. Discovery will not bring that list back. Deleting a local list removes its rows. Renaming a list changes the local display name. The next sync of a list that already has an href copies the server's display name back over it. A list that has not been created on the server yet is created under the new name.
 
-The sync worker, the 412 merge, and the token fallback are described in `docs/sync.md`. Server list creation (`MKCALENDAR`) is implemented for a list that has an account and no href. Drag-to-reorder and exporting `.ics` are not implemented.
+The sync worker, the 412 merge, and the token fallback are described in `docs/sync.md`. Server list creation (`MKCALENDAR`) is implemented for a list that has an account and no href. The list menu can attach a local list to an account; the next sync creates the calendar and uploads the tasks. Drag-to-reorder is implemented (see below). Exporting `.ics` is not.
+
+Keyring and Online Accounts calls run on a worker thread (`accounts::spawn_off_main`). The GTK thread only receives the result. A runtime or thread failure is shown as an error. There is no `expect` on that path. An `http://` server URL reveals a banner in the account dialog and asks for confirmation before the app password is stored, because Basic authentication would send it in clear text. Account subtitles are plain text (`use-markup` is false), so a username with `&` does not trip the markup parser.
 
 The ignored test `nextcloud_round_trip` talks to a Nextcloud at `TIKK_IT_URL`. CI runs it against the `nextcloud:31-apache` image with the admin user `tikk` and the password `tikk`. Those values exist only in that job.
 
@@ -174,7 +178,61 @@ Do not add an account. Local lists never sync. There is no variable that disable
 
 ### Rollback
 
-Revert the sync and account modules. The database from this version is schema 1. An older binary refuses a newer `user_version`.
+Revert the sync and account modules. The database from this version is schema 2. An older binary refuses a newer `user_version`.
+
+## 2026-12-02 — Checked items leave, and the list does not follow focus
+
+### What
+
+Checking an item hides that row with a 200 ms slide. The database write waits for the toast, which names the item (`«Melk» done`) and replaces any toast already on screen. Undo rebuilds the row in the same place and does not sync. Show completed, in the list menu, is off by default and stored per list. When it is on, completed items sit in a Completed section at the bottom. There is no always-visible Done section.
+
+The task list sits in an explicit `GtkViewport` with `scroll-to-focus` off. Before the focused checkbox is destroyed, focus moves to a neighbouring checkbox, or to the list. The scroll value is restored only after the adjustment's upper bound has settled, and the bottom spacer is forced back to zero. A check, an undo, an uncheck, a reorder, and a reload during the toast keep the value. `TIKK_SCROLL_TEST=1` grabs focus on the checkbox and activates it, the same path as a click. It requires the value to stay within 1 px after the check, after the row has left, after undo, and after uncheck, and it requires the upper bound to return to the natural content height after four check/undo cycles.
+
+A sync reload calls the same list again and does not commit or cancel the toast. It also does not call `set_show_content`. On a phone, only a row activation (a tap or Enter) opens the list. The first row can be preselected; the tap still fires.
+
+Tapping the title expands a parent or renames a leaf. The checkbox is the only toggle. Its minimum size is 48 px. The expander slot is always 28 px, and each depth indents 26 px, so the checkboxes line up and a depth-3 title still wraps at 360 px. Dragging starts on the handle. A drop in the top or bottom 28% of a row reorders among siblings. A drop in the middle reparents the item as a subtask, unless that would make a cycle. Move up and Move down do the sibling reorder without a pointer. `X-APPLE-SORT-ORDER` is rewritten with gaps of 10, and only rows whose value changed are marked dirty.
+
+Checking a parent hides its incomplete descendants. Checking the last open child does not complete the parent.
+
+A simple repeat (`FREQ` of `DAILY`, `WEEKLY`, `MONTHLY`, or `YEARLY`, with `INTERVAL`, `BYDAY`, `UNTIL`, and `COUNT` within the limits in `ics::finish`) moves `DUE` and `DTSTART` and stays open, so the row does not hide. The toast says when it is due next. Anything else, including `HOURLY`, `TZID`, an ordinal `BYDAY`, and `MONTHLY` or `YEARLY` with `BYDAY`, is completed once and the toast says the rule was not moved. The `rrule` crate is not a dependency.
+
+Sort by store, learned categories, and the bot extension point are documented in `docs/stores.md`. Layouts are edited in the Stores window. Popovers are used instead of `AdwBottomSheet`, because that widget is libadwaita 1.6 and the cargo test job is Ubuntu 24.04 with libadwaita 1.5. The GNOME 51 runtime is newer, and the features flag stays `v1_5` so the test job still builds.
+
+The header spinner runs while a sync is in flight. A failure leaves a warning icon with the same text as the banner.
+
+### Why
+
+Rebuilding the list destroyed the focused checkbox. GTK then focused the first widget, and the implicit viewport scrolled it into view, which is the jump to the top. Hiding the row in place, and refusing scroll-to-focus, keeps the finger's place. The owner does not want checked items on screen. The blank space under the list came from re-adding the old upper bound before layout; the spacer is no longer inflated.
+
+A programmatic selection during sync was opening the task page on a phone, and the same path committed an undo. Activation and selection are now different events.
+
+### Files
+
+- `src/ui/list_page.rs`
+- `src/ui/task_row.rs`
+- `src/ui/window.rs`
+- `src/ui/nav.rs`
+- `src/ui/text.rs`
+- `src/ui/accounts.rs`
+- `src/ui/stores_dialog.rs`
+- `src/accounts/mod.rs`
+- `src/order.rs`
+- `src/stores/`
+- `src/store.rs`
+- `src/style.css`
+- `docs/stores.md`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+Show completed puts the completed rows back, per list. There is no switch that turns the viewport flag back on.
+
+### Rollback
+
+Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
 ## sha256
 
@@ -182,16 +240,23 @@ Computed with `sha256sum` after `cargo fmt`.
 
 | File | sha256 |
 | --- | --- |
-| `src/ics.rs` | `599909ff6a90f47803fe914d678b75f6324cb9aae10c0499e6be3569068c3dc3` |
+| `src/ics.rs` | `3b8dc1b1b8848036aa0daf3d1de11a5c89876faeaed2ce8eeb7ae9a6cbbd012e` |
 | `src/model.rs` | `f3eb6c0a1731fea569dc44eb611265e381369c73ea860c4128c25ea311cf58ba` |
 | `src/merge.rs` | `1863caf47d70dc0811610ee625e4fe10b1c816a5fc6cd4a5305149ebf8b18072` |
-| `src/store.rs` | `5389e1af15ab18b354d1994c397486539400b29e79a79492818a809c5c7d2416` |
+| `src/store.rs` | `5b52caf064e6fa93e3e05bcd2fa212f4bccb77020232401ee2e7ed0aa9731182` |
 | `src/scroll_anchor.rs` | `ddcd6a710dd42d0bac2b77b097da6889dde65dae07f5473624af6dfd34660b8b` |
 | `src/sync/caldav.rs` | `efb4f9de7a102a921f801b12a3e01981afdd512d869b623ade64e96649d542b0` |
 | `src/sync/engine.rs` | `f49f1f0ed48ac4a540595e592da0acbfb8c4b7104f4bf65d4e961437ffa94064` |
 | `src/sync/plan.rs` | `9f9343539949b095ccf2d22a514de59cffa9ccf34b5124f629839e3db76f05f1` |
-| `src/ui/list_page.rs` | `da73df6b6c0d3d57dcb35094e1453fb2cfafd2d8a2c8a3fc9cfe83f76cc10ce0` |
-| `src/ui/task_row.rs` | `2328d1e79344f960b3d041034cf3ff967f20175d84bf0d8e75ef9dbfab505e55` |
-| `src/ui/window.rs` | `fa6a04be0b4c5ebd167e7d53c37654a227fb2d14c3482b620ab6b3bf197b3ee4` |
+| `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
+| `src/ui/list_page.rs` | `1465bee45bb303a6b698f2b7fede54d884c3f51f55648134d6a1271a71e20551` |
+| `src/ui/task_row.rs` | `a4b73d82a8295c0ef8f834888879890118f6bbd97e729d7466d7d79b3413e99c` |
+| `src/ui/window.rs` | `90be710c2e91701629dae95d6f0fb681aa2d76cacb63e7ceb1f86ad64e94c9f6` |
+| `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
+| `src/ui/text.rs` | `b95d3d23405c6429652bb51b769b12ae85e571695746274a7caf2b26c438a38e` |
+| `src/ui/accounts.rs` | `e7b507581b95f018e77877829f1b3a08cc16147a9d54657085b45d8dfe4e8f92` |
+| `src/ui/stores_dialog.rs` | `6805cfdd20fa4a7ec7c5f0bd0cbb6ef53bf9342f8d88e2e3df938ca6e09c6637` |
+| `src/accounts/mod.rs` | `022a281bd7b6540e2920188aa2473aa96e4f5ad5d333b324d7b61444c53e2599` |
 | `src/accounts/goa.rs` | `45250b27d79ec28efb39e36ccc7737c0ec24f1ca694c4c75ff583f33dfae89b0` |
 | `src/accounts/secrets.rs` | `47550a728d935cf6e0ad91655302e94a77c7cad2ac6b49b9da2130fcf9d5aaed` |
+| `src/app.rs` | `51650d8a62c4e1471351c538eff58018dfb054df03074b8ac8fa54360944ab98` |

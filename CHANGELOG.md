@@ -7,6 +7,14 @@
 - Completing a task with a simple `RRULE` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, plus `INTERVAL`, `BYDAY`, `UNTIL`, and `COUNT`) moves `DUE` and `DTSTART` to the next occurrence and leaves the task open. Other repeat rules are completed once, and the app says they were not moved.
 - Sibling order is stored in `X-APPLE-SORT-ORDER` with gaps. A move rewrites only the rows whose value changed.
 - A list can be sorted by a store layout. Built-in guesses for Coop Mega and Rema 1000 ship with the app. A Norwegian keyword list categorises items, and a learned name wins over that list. Unknown items stay in their relative order at the end. Layouts, learned names, the per-list "Show completed" switch, and the last store used are stored in SQLite (schema 2). A local list can be attached to an account so the next sync uploads it.
+- Checking an item hides it at once. The named undo toast brings it back in the same place. Completed items stay hidden unless that list's menu turns on Show completed. The scroll position does not jump, and the scroll range returns to the content height after check and undo.
+- A sync reload does not commit or cancel a pending undo, and it does not open a list on a phone. The first list opens with a tap even when it is already selected.
+- A new toast replaces the previous one. The text names the item.
+- Drag the handle, or use Move up and Move down, to reorder siblings. Dropping on the middle of a row makes a subtask. The order is `X-APPLE-SORT-ORDER`.
+- The list menu sorts by store, shows completed items, uploads a local list to an account, and renames or deletes the list. Store layouts are edited under Stores. `tikk --sort-by-store` sorts a list in the local database without opening a window.
+- Account lookups run off the GTK thread. An `http://` server warns that the app password would be sent in clear text and asks before saving it.
+- An empty database shows a status page with New list and Add account. List rows show how many tasks are open. The header shows a spinner while syncing and a warning icon when sync fails.
+- Menus stay popovers. Ubuntu 24.04's libadwaita 1.5, which the test job uses, has no bottom sheet.
 
 ## 0.1.0 — unreleased
 

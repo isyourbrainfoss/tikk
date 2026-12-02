@@ -7,20 +7,22 @@ Tikk is a small GTK 4 / libadwaita app for tasks and shopping lists. The command
 
 It is written for GTK 4.12 and libadwaita 1.5 so a GNOME 51 Flatpak stays in range.
 
-## What 0.1.0 does
+## What it does
 
-- Several lists. On a wide window they sit in a sidebar. Under 600 px the sidebar becomes the previous page. Create, rename, and delete a list. Deleting a list that already exists on the server removes it from Tikk and leaves the calendar on the server. The dialog says so.
+- Several lists. On a wide window they sit in a sidebar. Under 600 px the sidebar is its own page, and a tap opens the list. The first list opens with a tap even though it is already selected. A sync does not switch pages. Each row shows how many tasks are still open. An empty database shows a page with New list and Add account.
 - Tasks with nested subtasks. A child is a `VTODO` with `RELATED-TO` pointing at the parent (no `RELTYPE`, or `RELTYPE=PARENT`). Order among siblings is `X-APPLE-SORT-ORDER`. A `RELATED-TO` inside a `VALARM` is not a parent.
 - Quick add. On a wide window the field sits above the list and does not scroll away. On a phone it sits in the bottom bar. Enter adds the item and leaves the cursor in the field. A row's menu adds a subtask.
-- Check-off with an Undo toast. The row stays where it is, struck through and dimmed, while the toast is up. When the toast goes away, the task moves into a collapsed "Done (N)" section. Undo puts it back, unchecked. Checking a parent also completes its incomplete subtasks. They follow the same toast. Checking a subtask does not complete the parent. Unchecking something in Done happens at once.
-- The scroll position stays put when you check a row and when that row later moves to Done. See `docs/AVVIK.md` for the anchor and for how to test it.
-- Delete a task with the same kind of undo toast. Delete a list only after a confirm dialog.
-- Rows are at least 56 px tall, with a large checkbox. The list does not scroll sideways at 360 px.
+- Checked items disappear. The row slides out, and a toast names it (`«Melk» done`) with Undo. Undo puts the row back in the same place. Completed items stay hidden unless that list's menu turns on Show completed, which lists them at the bottom. Checking a parent hides its subtasks too. Checking the last open subtask does not complete the parent.
+- The list does not jump when you check, undo, uncheck, or reorder. The scrolled view does not follow focus. See `docs/AVVIK.md`.
+- Drag the handle to reorder siblings, or use Move up and Move down. Dropping on the middle of a row makes the item a subtask. The checkbox is the only control that checks an item, and its hit area is at least 48 px. Tapping the title expands a parent or renames a leaf, so a scroll does not check anything.
+- Sort by store, from the list menu. Coop Mega and Rema 1000 ship as editable guesses. Details, the keyword list, and the extension point for a later bot are in `docs/stores.md`. `tikk --sort-by-store "Handleliste" "Coop Mega"` sorts the local database and marks the moved tasks dirty.
+- Delete a task with the same kind of undo toast. Delete a list only after a confirm dialog. The list menu also renames a list and can upload a local list to an account.
+- Rows are at least 56 px tall. Checkboxes line up at the same depth, with 26 px of indent per level. The list does not scroll sideways at 360 px.
 - An offline SQLite database under `$XDG_DATA_HOME/tikk` (or `TIKK_DATA_DIR`).
-- Two-way CalDAV sync with Nextcloud. The rules are in `docs/sync.md`.
-- Accounts in Preferences. A Nextcloud account from GNOME Online Accounts, when that service is on the session bus, or a server URL, username, and app password. The app password goes to the system keyring. Create one in Nextcloud under Settings → Security → Devices & sessions. Tikk never writes the password into SQLite.
+- Two-way CalDAV sync with Nextcloud. The rules are in `docs/sync.md`. The header shows a spinner while a sync runs and a warning icon if it fails.
+- Accounts in Preferences. A Nextcloud account from GNOME Online Accounts, when that service is on the session bus, or a server URL, username, and app password. The app password goes to the system keyring, and the lookup does not run on the GTK thread. An `http://` URL warns that the password would be sent in clear text and asks before saving. Create an app password in Nextcloud under Settings → Security → Devices & sessions. Tikk never writes the password into SQLite.
 
-Drag to reorder, and exporting a list as `.ics`, are not in this version.
+Menus are popovers. libadwaita 1.6 has a bottom sheet, and the GNOME 51 runtime has it, but the Ubuntu 24.04 test job has libadwaita 1.5, so the app stays on 1.5. Exporting a list as `.ics` is not in this version.
 
 This has not been tried on a phone. Online Accounts has not been tried against a real GNOME session. The Flatpak secret portal has not been tried inside a Flatpak.
 
@@ -85,6 +87,6 @@ Until that happens, build a bundle locally. The finish arguments and the generat
 
 `TIKK_DATA_DIR`, when set and non-empty, is the directory for `tikk.db`. Otherwise the file is `$XDG_DATA_HOME/tikk/tikk.db`, or `~/.local/share/tikk/tikk.db`.
 
-`TIKK_SEED_DEMO=1` fills an empty database with a shopping list (Handleliste) and a work list. `TIKK_SIZE=360x720` and `TIKK_COLOR_SCHEME=light|dark` are for screenshots. `TIKK_CAPTURE=<path>` writes a PNG of the window and closes it. `TIKK_CAPTURE_LIST=handleliste|work` selects which list is showing.
+`TIKK_SEED_DEMO=1` fills an empty database with a shopping list (Handleliste, already in Coop Mega order) and a work list. `TIKK_SIZE=360x720` and `TIKK_COLOR_SCHEME=light|dark` are for screenshots. `TIKK_CAPTURE=<path>` writes a PNG of the window and closes it. `TIKK_CAPTURE_LIST=handleliste|work` selects which list is showing. `tikk --sort-by-store LIST STORE` sorts one list and exits before GTK starts.
 
 License: GPL-3.0-or-later.
