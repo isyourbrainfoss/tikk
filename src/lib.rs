@@ -8,6 +8,7 @@ pub mod demo;
 pub mod ics;
 pub mod merge;
 pub mod model;
+pub mod order;
 pub mod paths;
 pub mod scroll_anchor;
 pub mod store;

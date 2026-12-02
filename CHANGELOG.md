@@ -5,6 +5,7 @@
 - Newly written iCalendar lines fold at 75 octets, on UTF-8 character boundaries (RFC 5545 §3.1).
 - `STATUS:CANCELLED` is closed, the same as a completed task, so it stays out of the open list.
 - Completing a task with a simple `RRULE` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, plus `INTERVAL`, `BYDAY`, `UNTIL`, and `COUNT`) moves `DUE` and `DTSTART` to the next occurrence and leaves the task open. Other repeat rules are completed once, and the app says they were not moved.
+- Sibling order is stored in `X-APPLE-SORT-ORDER` with gaps. A move rewrites only the rows whose value changed.
 
 ## 0.1.0 — unreleased
 
