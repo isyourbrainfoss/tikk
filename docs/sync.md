@@ -7,7 +7,7 @@ Passwords stay in memory for the request. They are not a column, not a settings 
 ## When it runs
 
 - About a second after the window opens.
-- The Sync button, and the Sync menu item.
+- Synkroniser nå, in the menu on the lists page and in the menu inside a list.
 - As soon as an account is added, from Online Accounts or from a saved app password. Removing an account does not sync.
 - As soon as a local list is attached to an account.
 - Three seconds after a local edit. Another edit restarts the wait.

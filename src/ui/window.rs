@@ -83,11 +83,11 @@ impl Window {
         let new_list = gtk::Button::from_icon_name("list-add-symbolic");
         new_list.set_tooltip_text(Some(text::NEW_LIST));
         sidebar_header.pack_start(&new_list);
-        let menu = app_menu();
         let menu_button = gtk::MenuButton::new();
-        menu_button.set_icon_name("open-menu-symbolic");
-        menu_button.set_menu_model(Some(&menu));
+        menu_button.set_icon_name("view-more-symbolic");
+        menu_button.set_menu_model(Some(&app_menu()));
         menu_button.set_primary(true);
+        menu_button.set_tooltip_text(Some(text::MENU));
         sidebar_header.pack_end(&menu_button);
 
         let lists_scroll = gtk::ScrolledWindow::new();
@@ -105,15 +105,12 @@ impl Window {
 
         let content_header = adw::HeaderBar::new();
         content_header.set_title_widget(Some(&chrome.content_heading));
-        let sync_button = gtk::Button::from_icon_name("view-refresh-symbolic");
-        sync_button.set_tooltip_text(Some(text::SYNC));
-        content_header.pack_start(&sync_button);
-        let list_menu = gtk::Button::from_icon_name("view-more-symbolic");
-        list_menu.set_tooltip_text(Some(text::LIST_MENU));
-        content_header.pack_end(&list_menu);
         let content_menu = gtk::MenuButton::new();
-        content_menu.set_icon_name("open-menu-symbolic");
-        content_menu.set_menu_model(Some(&menu));
+        content_menu.set_icon_name("view-more-symbolic");
+        content_menu.set_tooltip_text(Some(text::MENU));
+        content_menu.set_primary(true);
+        let content_popover = gtk::Popover::new();
+        content_menu.set_popover(Some(&content_popover));
         content_header.pack_end(&content_menu);
 
         let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -186,11 +183,9 @@ impl Window {
         let ui = parts.clone_handle();
         new_list.connect_clicked(move |_| ui.prompt_new_list());
         let ui = parts.clone_handle();
-        sync_button.connect_clicked(move |_| ui.sync_if(sync::SyncReason::Button));
-        let ui = parts.clone_handle();
-        list_menu.connect_clicked(move |button| {
-            if let Some(id) = ui.current_list() {
-                ui.popup_list_menu(button.upcast_ref(), id);
+        content_menu.connect_notify_local(Some("active"), move |button, _| {
+            if button.is_active() {
+                ui.fill_content_menu(&content_popover);
             }
         });
         let empty_ui = parts.clone_handle();
@@ -359,16 +354,33 @@ impl WindowParts {
     }
 
     fn popup_list_menu(&self, parent: &gtk::Widget, list_id: i64) {
+        let popover = gtk::Popover::new();
+        popover.set_parent(parent);
+        self.fill_list_menu(&popover, list_id, false);
+        popover.connect_closed(|popover| {
+            popover.unparent();
+        });
+        popover.popup();
+    }
+
+    /// List actions, then the app actions, in the single content-header menu.
+    /// Rebuilt each time the menu opens so Show completed and Move to account
+    /// match the list that is on screen.
+    fn fill_content_menu(&self, popover: &gtk::Popover) {
+        if let Some(id) = self.current_list() {
+            self.fill_list_menu(popover, id, true);
+        } else {
+            let box_ = menu_box();
+            self.append_app_actions(&box_, popover);
+            popover.set_child(Some(&box_));
+        }
+    }
+
+    fn fill_list_menu(&self, popover: &gtk::Popover, list_id: i64, include_app: bool) {
         let Some(list) = with_store(&self.store, |db| db.list(list_id).ok()) else {
             return;
         };
-        let popover = gtk::Popover::new();
-        popover.set_parent(parent);
-        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        box_.set_margin_top(6);
-        box_.set_margin_bottom(6);
-        box_.set_margin_start(6);
-        box_.set_margin_end(6);
+        let box_ = menu_box();
 
         let ui = self.clone();
         let pop = popover.clone();
@@ -428,11 +440,33 @@ impl WindowParts {
         delete.add_css_class("destructive-action");
         box_.append(&delete);
 
+        if include_app {
+            let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+            sep.set_margin_top(4);
+            sep.set_margin_bottom(4);
+            box_.append(&sep);
+            self.append_app_actions(&box_, popover);
+        }
+
         popover.set_child(Some(&box_));
-        popover.connect_closed(|popover| {
-            popover.unparent();
-        });
-        popover.popup();
+    }
+
+    fn append_app_actions(&self, box_: &gtk::Box, popover: &gtk::Popover) {
+        box_.append(&app_item(self, popover, text::NEW_LIST, |ui| {
+            ui.prompt_new_list();
+        }));
+        box_.append(&app_item(self, popover, text::ACCOUNTS, |ui| {
+            ui.open_accounts();
+        }));
+        box_.append(&app_item(self, popover, text::STORES, |ui| {
+            stores_dialog::present(ui.window.upcast_ref(), ui.store.clone());
+        }));
+        box_.append(&app_item(self, popover, text::SYNC, |ui| {
+            ui.sync_if(sync::SyncReason::Button);
+        }));
+        box_.append(&app_item(self, popover, text::SETTINGS, |ui| {
+            ui.open_settings();
+        }));
     }
 
     fn prompt_new_list(&self) {
@@ -938,11 +972,43 @@ fn empty_page() -> (adw::StatusPage, gtk::Button, gtk::Button) {
     (page, new_list, add_account)
 }
 
+fn menu_box() -> gtk::Box {
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    box_.set_margin_top(6);
+    box_.set_margin_bottom(6);
+    box_.set_margin_start(6);
+    box_.set_margin_end(6);
+    box_
+}
+
 fn menu_button(label: &str, on_click: impl Fn(&gtk::Button) + 'static) -> gtk::Button {
     let button = gtk::Button::with_label(label);
+    button.set_hexpand(true);
+    button.set_halign(gtk::Align::Fill);
+    if let Some(label) = button
+        .child()
+        .and_then(|child| child.downcast::<gtk::Label>().ok())
+    {
+        label.set_halign(gtk::Align::Start);
+        label.set_hexpand(true);
+    }
     button.add_css_class("flat");
     button.connect_clicked(on_click);
     button
+}
+
+fn app_item(
+    ui: &WindowParts,
+    popover: &gtk::Popover,
+    label: &str,
+    run: impl Fn(&WindowParts) + 'static,
+) -> gtk::Button {
+    let ui = ui.clone();
+    let pop = popover.clone();
+    menu_button(label, move |_| {
+        pop.popdown();
+        run(&ui);
+    })
 }
 
 #[derive(Clone)]

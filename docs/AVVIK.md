@@ -234,6 +234,34 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — One header menu
+
+### What
+
+The content header used to pack a refresh button, a list menu, and the app menu. At 360 px that cut a title such as Handleliste down to a few letters. There is now one `view-more` menu button. On the lists page it holds Ny liste, Kontoer, Butikker, Synkroniser nå, and Innstillinger. Inside a list the same button adds the list actions above those: Gi nytt navn, Vis fullførte, Sorter etter butikk…, Flytt til konto… (or a note when the list is already on the server), and Slett. The menu is rebuilt when it opens. Each sidebar row still has its own list menu. The new-list button stays on the lists header.
+
+### Why
+
+Two menus plus a refresh icon left no room for the title on a phone, and Synkroniser nå was easy to miss from the lists page.
+
+### Files
+
+- `src/ui/window.rs`
+- `src/ui/text.rs`
+- `docs/sync.md`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+None. The actions are the same ones as before.
+
+### Rollback
+
+Revert this commit. The content header goes back to a refresh button and two menus.
+
 ## 2026-12-02 — Sync status that does not move the list
 
 ### What
@@ -374,9 +402,9 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
 | `src/ui/list_page.rs` | `632332f4c816cf0cf85f971a6ea974a230bc7a0272bbbfb2882c5ad07d2fafcc` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
-| `src/ui/window.rs` | `668469b151b1dee6ba38d9a2f3f38a867f92b3c85cb439d4e36ade433f8447c5` |
+| `src/ui/window.rs` | `e6ce47c953a821c7c48fac876cd18b2a8e1035cf0f7e493be89b15cd4f4c2348` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
-| `src/ui/text.rs` | `3c5ef0bbe9c96a457e81be8a98c16e1ad478d008d780f9c998e2081fb46d7b3a` |
+| `src/ui/text.rs` | `e785e49060af1b21bb3c8e2bcad1aea9abfdf1c94e9a1427ecac9707bec7b353` |
 | `src/ui/settings.rs` | `f9a13550c94917feb5f119b66f5365a0eb0e11a394e2f25bfdcb3ff4b0635688` |
 | `src/ui/mod.rs` | `40461bd605d03d269ec293d671cca1c2f7b3f9426bbbd4a6b83ea8b48fb258d2` |
 | `src/ui/accounts.rs` | `a6ea7637e17f7486e2f0881dd6a9ef5fcc92a46e73073c8090d95b28d89a0409` |

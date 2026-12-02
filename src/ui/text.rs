@@ -35,6 +35,7 @@ pub const CLEARTEXT_TITLE: &str = "Sende passordet i klartekst?";
 pub const CLEARTEXT_BODY: &str = "Denne serveradressen bruker http://. Basic-autentisering sender apppassordet på nettverket uten kryptering.";
 pub const ADD_ANYWAY: &str = "Legg til likevel";
 pub const LIST_MENU: &str = "Liste";
+pub const MENU: &str = "Meny";
 pub const DISMISS: &str = "Lukk";
 pub const LISTS: &str = "Lister";
 pub const TASKS: &str = "Oppgaver";
