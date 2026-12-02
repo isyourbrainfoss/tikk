@@ -234,6 +234,32 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — Radio rows instead of a clipped dropdown
+
+### What
+
+Sort by store and Move to account used a `GtkDropDown`. On a phone the popup opened inside the dialog and was clipped, so the other store was hard to reach. Both dialogs now list `CheckButton` radios in a scrolled box, capped at 280 px tall. The last store used by that list is still preselected.
+
+### Why
+
+The owner hits Sort by store from the list menu on a 360 px wide phone. The popup did not fit.
+
+### Files
+
+- `src/ui/window.rs`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+None.
+
+### Rollback
+
+Revert this commit. The dialogs go back to dropdowns.
+
 ## 2026-12-02 — A drag does not re-file the aisle
 
 ### What
@@ -429,7 +455,7 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
 | `src/ui/list_page.rs` | `a405e7dc09cbd8187b15c402a0f89ca0a8f43ee831d3af1caf90c53dcbff0cfd` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
-| `src/ui/window.rs` | `e6ce47c953a821c7c48fac876cd18b2a8e1035cf0f7e493be89b15cd4f4c2348` |
+| `src/ui/window.rs` | `201a78e4134cd63715e0c21718114815338533ebe0e311d40b55b65dda5c8dcb` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
 | `src/ui/text.rs` | `e785e49060af1b21bb3c8e2bcad1aea9abfdf1c94e9a1427ecac9707bec7b353` |
 | `src/ui/settings.rs` | `f9a13550c94917feb5f119b66f5365a0eb0e11a394e2f25bfdcb3ff4b0635688` |

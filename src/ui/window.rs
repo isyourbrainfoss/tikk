@@ -578,15 +578,13 @@ impl WindowParts {
         if names.is_empty() {
             return;
         }
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let dropdown = gtk::DropDown::from_strings(&refs);
-        if let Some(current) = current.as_ref()
-            && let Some(index) = names.iter().position(|name| name == current)
-        {
-            dropdown.set_selected(index as u32);
-        }
+        let selected = current
+            .as_ref()
+            .and_then(|name| names.iter().position(|item| item == name))
+            .unwrap_or(0);
+        let (choices, index) = choice_list(&names, selected);
         let dialog = adw::AlertDialog::new(Some(text::SORT_BY_STORE), Some(text::SORT_BODY));
-        dialog.set_extra_child(Some(&dropdown));
+        dialog.set_extra_child(Some(&choices));
         dialog.add_response("cancel", text::CANCEL);
         dialog.add_response("sort", text::SORT);
         dialog.set_response_appearance("sort", adw::ResponseAppearance::Suggested);
@@ -595,7 +593,7 @@ impl WindowParts {
         let names_for_dialog = names.clone();
         dialog.connect_response(None, move |dialog, response| {
             if response == "sort" {
-                let index = dropdown.selected() as usize;
+                let index = index.get() as usize;
                 if let Some(name) = names_for_dialog.get(index) {
                     if ui.list_page.list_id() != Some(list_id) {
                         ui.list_page.show_list(Some(list_id));
@@ -625,10 +623,9 @@ impl WindowParts {
                     .unwrap_or_else(|| text::ACCOUNT.into())
             })
             .collect();
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let dropdown = gtk::DropDown::from_strings(&refs);
+        let (choices, index) = choice_list(&labels, 0);
         let dialog = adw::AlertDialog::new(Some(text::MOVE_TO_ACCOUNT), Some(text::PICK_ACCOUNT));
-        dialog.set_extra_child(Some(&dropdown));
+        dialog.set_extra_child(Some(&choices));
         dialog.add_response("cancel", text::CANCEL);
         dialog.add_response("move", text::MOVE);
         dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
@@ -636,7 +633,7 @@ impl WindowParts {
         let ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
         dialog.connect_response(None, move |dialog, response| {
             if response == "move" {
-                let index = dropdown.selected() as usize;
+                let index = index.get() as usize;
                 if let Some(account_id) = ids.get(index) {
                     let attached =
                         with_store(&ui.store, |db| db.attach_account(list_id, *account_id));
@@ -970,6 +967,40 @@ fn empty_page() -> (adw::StatusPage, gtk::Button, gtk::Button) {
     actions.append(&add_account);
     page.set_child(Some(&actions));
     (page, new_list, add_account)
+}
+
+/// Radio rows inside the dialog. A `GtkDropDown` popup is clipped on a phone.
+fn choice_list(labels: &[String], selected: usize) -> (gtk::ScrolledWindow, Rc<Cell<u32>>) {
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let chosen = Rc::new(Cell::new(
+        selected.min(labels.len().saturating_sub(1)) as u32
+    ));
+    let mut group: Option<gtk::CheckButton> = None;
+    for (index, label) in labels.iter().enumerate() {
+        let radio = gtk::CheckButton::with_label(label);
+        if let Some(first) = &group {
+            radio.set_group(Some(first));
+        } else {
+            group = Some(radio.clone());
+        }
+        if index == chosen.get() as usize {
+            radio.set_active(true);
+        }
+        let chosen = chosen.clone();
+        let index = index as u32;
+        radio.connect_toggled(move |radio| {
+            if radio.is_active() {
+                chosen.set(index);
+            }
+        });
+        box_.append(&radio);
+    }
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_max_content_height(280);
+    scroll.set_child(Some(&box_));
+    (scroll, chosen)
 }
 
 fn menu_box() -> gtk::Box {
