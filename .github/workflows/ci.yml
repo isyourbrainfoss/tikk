@@ -2,7 +2,8 @@ name: Rust and Flatpak
 on:
   push:
     # mvp is included because pull requests against main do not stay open for this branch.
-    branches: [main, mvp]
+    # sync-ui is the 0.3.0 work branch. It is not published and is not fast-forwarded to main.
+    branches: [main, mvp, sync-ui]
     # A v* tag builds both arches and publishes them to the shared signed Flatpak repo.
     tags: ['v*']
   pull_request:
