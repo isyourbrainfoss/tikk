@@ -19,7 +19,7 @@ It is written for GTK 4.12 and libadwaita 1.5 so a GNOME 51 Flatpak stays in ran
 - Delete a task with the same kind of undo toast. Delete a list only after a confirm dialog. The list menu also renames a list and can upload a local list to an account.
 - Rows are at least 56 px tall. Checkboxes line up at the same depth, with 26 px of indent per level. The list does not scroll sideways at 360 px.
 - An offline SQLite database under `$XDG_DATA_HOME/tikk` (or `TIKK_DATA_DIR`).
-- Two-way CalDAV sync with Nextcloud. The rules are in `docs/sync.md`. The header shows a spinner while a sync runs and a warning icon if it fails.
+- Two-way CalDAV sync with Nextcloud. The rules are in `docs/sync.md`. Both headers keep a status line: a spinner and «Synkroniserer…» while a sync runs, «Synkronisert nå» or a relative time after it succeeds, and the error text if it fails. The line is reserved from the start, so the list does not move.
 - Accounts in Preferences. A Nextcloud account from GNOME Online Accounts, when that service is on the session bus, or a server URL, username, and app password. The app password goes to the system keyring, and the lookup does not run on the GTK thread. An `http://` URL warns that the password would be sent in clear text and asks before saving. Create an app password in Nextcloud under Settings → Security → Devices & sessions. Tikk never writes the password into SQLite.
 
 Menus are popovers. libadwaita 1.6 has a bottom sheet, and the GNOME 51 runtime has it, but the Ubuntu 24.04 test job has libadwaita 1.5, so the app stays on 1.5. Exporting a list as `.ics` is not in this version.

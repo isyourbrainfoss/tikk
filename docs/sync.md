@@ -13,7 +13,7 @@ Passwords stay in memory for the request. They are not a column, not a settings 
 - Three seconds after a local edit. Another edit restarts the wait.
 - On the chosen interval, while the window is open. The choices are manual, 1 minute, 5 minutes, 15 minutes, 30 minutes, and 1 hour. The default is 5 minutes. Manual skips the timer and still syncs on startup, on the button, after an edit, after an account is added, and when a list is attached. Changing the interval replaces the timer immediately. The value is a row in the `settings` table (`sync_interval_secs`). It is not a password.
 
-HTTP runs on a worker thread (`tikk-sync`) with a current-thread Tokio runtime. The GTK thread sends a command on a channel and polls for a result. The database lock is not held during HTTP. A failure is a banner, not a dialog. The password is resolved on the GTK thread (keyring or Online Accounts) before the command is sent. The worker does not talk to D-Bus.
+HTTP runs on a worker thread (`tikk-sync`) with a current-thread Tokio runtime. The GTK thread sends a command on a channel and polls for a result. The database lock is not held during HTTP. A failure is text in the header status line, on both the lists page and the open list, plus a banner on the page you are looking at. It is not a dialog. The password is resolved on the GTK thread (keyring or Online Accounts) before the command is sent. The worker does not talk to D-Bus.
 
 ## Discover
 

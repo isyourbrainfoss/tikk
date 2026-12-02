@@ -51,3 +51,17 @@
 .sidebar-title {
   font-weight: 600;
 }
+
+/* Title plus one status line, reserved from the first frame so a sync
+   message does not change the header height or the list's scroll position. */
+.tikk-heading > .title {
+  font-weight: 700;
+}
+
+.tikk-heading > .sync-line {
+  min-height: 18px;
+}
+
+.sync-line > label {
+  font-size: 0.8rem;
+}

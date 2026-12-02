@@ -39,6 +39,8 @@ pub const DISMISS: &str = "Lukk";
 pub const LISTS: &str = "Lister";
 pub const TASKS: &str = "Oppgaver";
 pub const SYNC: &str = "Synkroniser nå";
+pub const SYNCING: &str = "Synkroniserer…";
+pub const SYNCED_NOW: &str = "Synkronisert nå";
 pub const NAME: &str = "Navn";
 pub const NEW_LIST_BODY: &str = "Gi listen et navn.";
 pub const CANCEL: &str = "Avbryt";
@@ -142,4 +144,51 @@ pub fn category_set(name: &str, aisle: &str) -> String {
 
 pub fn keyring_failed(err: &str) -> String {
     format!("Kunne ikke lagre apppassordet i nøkkelringen: {err}")
+}
+
+pub fn sync_failed(detail: &str) -> String {
+    format!("Synkroniseringen mislyktes: {detail}")
+}
+
+/// Relative time after a successful sync. Under a minute is "now".
+pub fn synced_ago(elapsed_secs: u64) -> String {
+    if elapsed_secs < 60 {
+        return SYNCED_NOW.to_string();
+    }
+    let minutes = elapsed_secs / 60;
+    if minutes < 60 {
+        return format!("Synkronisert for {minutes} min siden");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        if hours == 1 {
+            return "Synkronisert for 1 time siden".to_string();
+        }
+        return format!("Synkronisert for {hours} timer siden");
+    }
+    let days = hours / 24;
+    if days == 1 {
+        return "Synkronisert for 1 dag siden".to_string();
+    }
+    format!("Synkronisert for {days} dager siden")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_sync_time_matches_the_norwegian_phrases() {
+        assert_eq!(synced_ago(0), "Synkronisert nå");
+        assert_eq!(synced_ago(59), "Synkronisert nå");
+        assert_eq!(synced_ago(60), "Synkronisert for 1 min siden");
+        assert_eq!(synced_ago(3 * 60), "Synkronisert for 3 min siden");
+        assert_eq!(synced_ago(60 * 60), "Synkronisert for 1 time siden");
+        assert_eq!(synced_ago(2 * 60 * 60), "Synkronisert for 2 timer siden");
+        assert_eq!(synced_ago(26 * 60 * 60), "Synkronisert for 1 dag siden");
+        assert_eq!(
+            synced_ago(3 * 24 * 60 * 60),
+            "Synkronisert for 3 dager siden"
+        );
+    }
 }

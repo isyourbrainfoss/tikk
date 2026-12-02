@@ -2,6 +2,7 @@
 
 ## 0.3.0 — unreleased
 
+- Sync status sits in both headers: a spinner and «Synkroniserer…» while it runs, «Synkronisert nå» or «Synkronisert for 3 min siden» afterwards, and the Norwegian error text if it fails. The status line keeps its height, and the error banner is an overlay, so the list does not jump. The relative time updates every minute.
 - The sync interval is a setting: Manuelt, 1 min, 5 min, 15 min, 30 min, or 1 time. The default is 5 minutes. It is stored in SQLite (schema 3, `settings` table, no passwords) and takes effect without a restart. Manual syncs on the button, at startup, and after edits.
 - Adding an account syncs immediately. That covers the Online Accounts "Bruk" button and a saved app password. Removing an account does not sync. Attaching a local list to an account still syncs, including when the timer is manual.
 - The whole interface is Norwegian Bokmål. Strings live in `src/ui/text.rs`. Menus, dialogs, toasts, the empty state, accounts, and stores use those strings. The desktop entry's generic name and comment are Norwegian too. The metainfo stays English.

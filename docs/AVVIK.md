@@ -234,6 +234,35 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — Sync status that does not move the list
+
+### What
+
+Each header's title widget is a title plus a status line. The line is 18 px tall from the first frame. While a sync runs it shows a spinner and «Synkroniserer…». After a success it shows «Synkronisert nå», then «Synkronisert for N min siden», «1 time», «N timer», or «N dager». A one-minute timer refreshes that phrase. A failure puts the Norwegian text on the line (class `error`) and reveals an `AdwBanner` on both pages. The banners are overlays, so they do not change the scrolled window's allocation. The old warning icon, which only had a tooltip, is gone.
+
+### Why
+
+The spinner was hidden until a sync started and had no label. On the phone the error banner lived only inside the open list, so the lists page looked idle. Growing or shrinking that area also moved the task list.
+
+### Files
+
+- `src/ui/window.rs`
+- `src/ui/text.rs`
+- `src/style.css`
+- `docs/sync.md`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+None. The line stays reserved even when it is blank.
+
+### Rollback
+
+Revert this commit. The header goes back to a spinner and a warning icon.
+
 ## 2026-12-02 — Sync interval in the database
 
 ### What
@@ -345,9 +374,9 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
 | `src/ui/list_page.rs` | `632332f4c816cf0cf85f971a6ea974a230bc7a0272bbbfb2882c5ad07d2fafcc` |
 | `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
-| `src/ui/window.rs` | `d7a9b3ddce6f2c5421ce3bd90ecc7d34f7289ce55c8dca8c2b71dd6934c55c78` |
+| `src/ui/window.rs` | `668469b151b1dee6ba38d9a2f3f38a867f92b3c85cb439d4e36ade433f8447c5` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
-| `src/ui/text.rs` | `120f57f4e307cb4077b2c1ff7a655e4e1d0de944aa2e5e3b92ab18362ed945fb` |
+| `src/ui/text.rs` | `3c5ef0bbe9c96a457e81be8a98c16e1ad478d008d780f9c998e2081fb46d7b3a` |
 | `src/ui/settings.rs` | `f9a13550c94917feb5f119b66f5365a0eb0e11a394e2f25bfdcb3ff4b0635688` |
 | `src/ui/mod.rs` | `40461bd605d03d269ec293d671cca1c2f7b3f9426bbbd4a6b83ea8b48fb258d2` |
 | `src/ui/accounts.rs` | `a6ea7637e17f7486e2f0881dd6a9ef5fcc92a46e73073c8090d95b28d89a0409` |
@@ -356,3 +385,4 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/accounts/goa.rs` | `45250b27d79ec28efb39e36ccc7737c0ec24f1ca694c4c75ff583f33dfae89b0` |
 | `src/accounts/secrets.rs` | `47550a728d935cf6e0ad91655302e94a77c7cad2ac6b49b9da2130fcf9d5aaed` |
 | `src/app.rs` | `51650d8a62c4e1471351c538eff58018dfb054df03074b8ac8fa54360944ab98` |
+| `src/style.css` | `69a3fd522b7eabca260a7db14b9e0bd95a87e968b9bf6b86dc5f3718566e9bc7` |

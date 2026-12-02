@@ -27,7 +27,6 @@ pub struct Window {
     content_page: adw::NavigationPage,
     list_page: ListPage,
     lists: gtk::ListBox,
-    banner: adw::Banner,
     store: Arc<Mutex<Store>>,
     sync: sync::Handle,
     sync_again: Rc<Cell<bool>>,
@@ -48,11 +47,6 @@ impl Window {
             window.set_default_size(width, height);
         }
 
-        let banner = adw::Banner::new("");
-        banner.set_use_markup(false);
-        banner.set_revealed(false);
-        banner.set_button_label(Some(text::DISMISS));
-        banner.connect_button_clicked(|banner| banner.set_revealed(false));
         let chrome = SyncChrome::new();
 
         let overlay = adw::ToastOverlay::new();
@@ -85,11 +79,10 @@ impl Window {
         lists.add_css_class("navigation-sidebar");
 
         let sidebar_header = adw::HeaderBar::new();
+        sidebar_header.set_title_widget(Some(&chrome.sidebar_heading));
         let new_list = gtk::Button::from_icon_name("list-add-symbolic");
         new_list.set_tooltip_text(Some(text::NEW_LIST));
         sidebar_header.pack_start(&new_list);
-        sidebar_header.pack_start(&chrome.sidebar_spinner);
-        sidebar_header.pack_start(&chrome.sidebar_error);
         let menu = app_menu();
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("open-menu-symbolic");
@@ -101,19 +94,20 @@ impl Window {
         lists_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         lists_scroll.set_vexpand(true);
         lists_scroll.set_child(Some(&lists));
-        let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        sidebar_box.append(&lists_scroll);
+        let sidebar_overlay = gtk::Overlay::new();
+        sidebar_overlay.set_child(Some(&lists_scroll));
+        chrome.sidebar_banner.set_valign(gtk::Align::Start);
+        sidebar_overlay.add_overlay(&chrome.sidebar_banner);
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
-        sidebar_toolbar.set_content(Some(&sidebar_box));
+        sidebar_toolbar.set_content(Some(&sidebar_overlay));
         let sidebar_page = adw::NavigationPage::new(&sidebar_toolbar, text::LISTS);
 
         let content_header = adw::HeaderBar::new();
+        content_header.set_title_widget(Some(&chrome.content_heading));
         let sync_button = gtk::Button::from_icon_name("view-refresh-symbolic");
         sync_button.set_tooltip_text(Some(text::SYNC));
         content_header.pack_start(&sync_button);
-        content_header.pack_start(&chrome.content_spinner);
-        content_header.pack_start(&chrome.content_error);
         let list_menu = gtk::Button::from_icon_name("view-more-symbolic");
         list_menu.set_tooltip_text(Some(text::LIST_MENU));
         content_header.pack_end(&list_menu);
@@ -123,13 +117,16 @@ impl Window {
         content_header.pack_end(&content_menu);
 
         let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content_box.append(&banner);
         content_box.append(&list_page.top_bar);
         content_box.append(&list_page.scrolled);
+        let content_overlay = gtk::Overlay::new();
+        content_overlay.set_child(Some(&content_box));
+        chrome.content_banner.set_valign(gtk::Align::Start);
+        content_overlay.add_overlay(&chrome.content_banner);
         let content_toolbar = adw::ToolbarView::new();
         content_toolbar.add_top_bar(&content_header);
         content_toolbar.add_bottom_bar(&list_page.bottom_bar);
-        content_toolbar.set_content(Some(&content_box));
+        content_toolbar.set_content(Some(&content_overlay));
         let content_page = adw::NavigationPage::new(&content_toolbar, text::TASKS);
 
         let split = adw::NavigationSplitView::new();
@@ -159,7 +156,6 @@ impl Window {
             content_page: content_page.clone(),
             list_page: list_page.clone(),
             lists: lists.clone(),
-            banner: banner.clone(),
             store: store.clone(),
             sync,
             sync_again: sync_again.clone(),
@@ -233,7 +229,6 @@ impl Window {
             content_page: self.content_page.clone(),
             list_page: self.list_page.clone(),
             lists: self.lists.clone(),
-            banner: self.banner.clone(),
             store: self.store.clone(),
             sync_commands: self.sync.command_sender(),
             sync_events: self.sync.event_receiver(),
@@ -255,6 +250,11 @@ impl Window {
             ui.poll_sync();
             glib::ControlFlow::Continue
         });
+        let ui = self.clone_handle();
+        glib::timeout_add_local(Duration::from_secs(60), move || {
+            ui.refresh_sync_age();
+            glib::ControlFlow::Continue
+        });
     }
 }
 
@@ -267,7 +267,6 @@ struct WindowParts {
     content_page: adw::NavigationPage,
     list_page: ListPage,
     lists: gtk::ListBox,
-    banner: adw::Banner,
     store: Arc<Mutex<Store>>,
     sync_commands: async_channel::Sender<Command>,
     sync_events: async_channel::Receiver<Event>,
@@ -285,7 +284,7 @@ impl WindowParts {
         let lists = with_store(&self.store, |db| db.lists().unwrap_or_default());
         if lists.is_empty() {
             self.stack.set_visible_child_name("empty");
-            self.content_page.set_title(text::TASKS);
+            self.set_content_heading(text::TASKS);
             self.list_page.show_list(None);
             return;
         }
@@ -344,8 +343,13 @@ impl WindowParts {
         let Some(list) = lists.get(index) else {
             return;
         };
-        self.content_page.set_title(&list.display_name);
+        self.set_content_heading(&list.display_name);
         self.list_page.show_list(Some(list.id));
+    }
+
+    fn set_content_heading(&self, title: &str) {
+        self.content_page.set_title(title);
+        self.chrome.content_title.set_label(title);
     }
 
     fn reveal_tasks(&self, source: SelectionSource) {
@@ -750,16 +754,15 @@ impl WindowParts {
                 Event::Finished { warnings } => {
                     if warnings.is_empty() {
                         if !self.chrome.saw_error.get() {
-                            self.banner.set_revealed(false);
-                            self.chrome.hide_error();
+                            self.chrome.mark_synced();
                         }
                     } else {
-                        self.show_error(&warnings.join(" "));
+                        self.show_error(&text::sync_failed(&warnings.join(" ")));
                     }
                     let selected = self.current_list().or(self.list_page.list_id());
                     self.reload_lists(selected);
                 }
-                Event::Failed { message } => self.show_error(&message),
+                Event::Failed { message } => self.show_error(&text::sync_failed(&message)),
             }
             self.chrome.settle_one();
         }
@@ -773,11 +776,11 @@ impl WindowParts {
     }
 
     fn show_error(&self, message: &str) {
-        self.chrome.saw_error.set(true);
-        self.banner.set_use_markup(false);
-        self.banner.set_title(message);
-        self.banner.set_revealed(true);
         self.chrome.show_error(message);
+    }
+
+    fn refresh_sync_age(&self) {
+        self.chrome.refresh_age();
     }
 
     fn select_named(&self, name: &str) {
@@ -944,39 +947,47 @@ fn menu_button(label: &str, on_click: impl Fn(&gtk::Button) + 'static) -> gtk::B
 
 #[derive(Clone)]
 struct SyncChrome {
+    sidebar_heading: gtk::Box,
+    content_heading: gtk::Box,
+    content_title: gtk::Label,
+    sidebar_status: gtk::Label,
+    content_status: gtk::Label,
     sidebar_spinner: gtk::Spinner,
     content_spinner: gtk::Spinner,
-    sidebar_error: gtk::Image,
-    content_error: gtk::Image,
+    sidebar_banner: adw::Banner,
+    content_banner: adw::Banner,
     pending: Rc<Cell<u32>>,
     preparing: Rc<Cell<bool>>,
     saw_error: Rc<Cell<bool>>,
+    syncing: Rc<Cell<bool>>,
+    last_ok: Rc<Cell<Option<std::time::Instant>>>,
 }
 
 impl SyncChrome {
     fn new() -> Self {
-        let sidebar_spinner = gtk::Spinner::new();
-        let content_spinner = gtk::Spinner::new();
-        sidebar_spinner.set_tooltip_text(Some(text::SYNC));
-        content_spinner.set_tooltip_text(Some(text::SYNC));
-        sidebar_spinner.set_visible(false);
-        content_spinner.set_visible(false);
-        let sidebar_error = gtk::Image::from_icon_name("dialog-warning-symbolic");
-        let content_error = gtk::Image::from_icon_name("dialog-warning-symbolic");
-        sidebar_error.set_visible(false);
-        content_error.set_visible(false);
+        let (sidebar_heading, _, sidebar_status, sidebar_spinner) = heading(text::LISTS);
+        let (content_heading, content_title, content_status, content_spinner) =
+            heading(text::TASKS);
         Self {
+            sidebar_heading,
+            content_heading,
+            content_title,
+            sidebar_status,
+            content_status,
             sidebar_spinner,
             content_spinner,
-            sidebar_error,
-            content_error,
+            sidebar_banner: status_banner(),
+            content_banner: status_banner(),
             pending: Rc::new(Cell::new(0)),
             preparing: Rc::new(Cell::new(false)),
             saw_error: Rc::new(Cell::new(false)),
+            syncing: Rc::new(Cell::new(false)),
+            last_ok: Rc::new(Cell::new(None)),
         }
     }
 
     fn set_syncing(&self, active: bool) {
+        self.syncing.set(active);
         for spinner in [&self.sidebar_spinner, &self.content_spinner] {
             spinner.set_visible(active);
             if active {
@@ -985,18 +996,51 @@ impl SyncChrome {
                 spinner.stop();
             }
         }
-    }
-
-    fn show_error(&self, message: &str) {
-        for icon in [&self.sidebar_error, &self.content_error] {
-            icon.set_tooltip_text(Some(message));
-            icon.set_visible(true);
+        if active {
+            self.saw_error.set(false);
+            self.set_status(text::SYNCING, false);
         }
     }
 
-    fn hide_error(&self) {
-        self.sidebar_error.set_visible(false);
-        self.content_error.set_visible(false);
+    fn show_error(&self, message: &str) {
+        self.saw_error.set(true);
+        self.set_status(message, true);
+        for banner in [&self.sidebar_banner, &self.content_banner] {
+            banner.set_title(message);
+            banner.set_revealed(true);
+        }
+    }
+
+    fn mark_synced(&self) {
+        self.saw_error.set(false);
+        self.last_ok.set(Some(std::time::Instant::now()));
+        self.set_status(text::SYNCED_NOW, false);
+        self.sidebar_banner.set_revealed(false);
+        self.content_banner.set_revealed(false);
+    }
+
+    fn refresh_age(&self) {
+        if self.syncing.get() || self.saw_error.get() {
+            return;
+        }
+        let Some(at) = self.last_ok.get() else {
+            return;
+        };
+        self.set_status(&text::synced_ago(at.elapsed().as_secs()), false);
+    }
+
+    fn set_status(&self, message: &str, error: bool) {
+        for label in [&self.sidebar_status, &self.content_status] {
+            label.set_text(message);
+            label.set_tooltip_text(Some(message));
+            if error {
+                label.add_css_class("error");
+                label.remove_css_class("dim-label");
+            } else {
+                label.remove_css_class("error");
+                label.add_css_class("dim-label");
+            }
+        }
     }
 
     fn settle_one(&self) {
@@ -1006,6 +1050,47 @@ impl SyncChrome {
             self.set_syncing(false);
         }
     }
+}
+
+fn heading(initial: &str) -> (gtk::Box, gtk::Label, gtk::Label, gtk::Spinner) {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("tikk-heading");
+    root.set_valign(gtk::Align::Center);
+    root.set_hexpand(true);
+    let title = gtk::Label::new(Some(initial));
+    title.add_css_class("title");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_halign(gtk::Align::Center);
+    title.set_hexpand(true);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    line.add_css_class("sync-line");
+    line.set_halign(gtk::Align::Center);
+    line.set_hexpand(true);
+    // The line is always this tall, empty or not, so the header does not grow
+    // when a sync starts or finishes.
+    line.set_size_request(-1, 18);
+    let spinner = gtk::Spinner::new();
+    spinner.set_visible(false);
+    spinner.set_tooltip_text(Some(text::SYNCING));
+    let status = gtk::Label::new(None);
+    status.add_css_class("dim-label");
+    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    status.set_halign(gtk::Align::Center);
+    status.set_hexpand(true);
+    line.append(&spinner);
+    line.append(&status);
+    root.append(&title);
+    root.append(&line);
+    (root, title, status, spinner)
+}
+
+fn status_banner() -> adw::Banner {
+    let banner = adw::Banner::new("");
+    banner.set_use_markup(false);
+    banner.set_revealed(false);
+    banner.set_button_label(Some(text::DISMISS));
+    banner.connect_button_clicked(|banner| banner.set_revealed(false));
+    banner
 }
 
 fn capture_size() -> Option<(i32, i32)> {
