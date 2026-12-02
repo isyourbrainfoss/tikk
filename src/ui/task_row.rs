@@ -80,7 +80,7 @@ impl TaskRow {
         let check = gtk::CheckButton::new();
         check.add_css_class("task-check");
         check.set_active(spec.checked);
-        check.set_tooltip_text(Some("Check"));
+        check.set_tooltip_text(Some(text::CHECK));
         let guard = Rc::new(Cell::new(false));
         let guard_toggle = guard.clone();
         let on_toggle = actions.toggle;
@@ -123,7 +123,7 @@ impl TaskRow {
         let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         handle.add_css_class("drag-handle");
         handle.set_size_request(40, 48);
-        handle.set_tooltip_text(Some("Drag to reorder"));
+        handle.set_tooltip_text(Some(text::DRAG_REORDER));
         let icon = gtk::Image::from_icon_name("list-drag-handle-symbolic");
         icon.set_halign(gtk::Align::Center);
         icon.set_valign(gtk::Align::Center);
@@ -146,7 +146,7 @@ impl TaskRow {
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("view-more-symbolic");
         menu_button.add_css_class("flat");
-        menu_button.set_tooltip_text(Some("Task menu"));
+        menu_button.set_tooltip_text(Some(text::TASK_MENU));
         let popover = gtk::Popover::new();
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 6);
         menu.set_margin_top(8);

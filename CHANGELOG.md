@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.2.0 — unreleased
+## 0.3.0 — unreleased
+
+- The whole interface is Norwegian Bokmål. Strings live in `src/ui/text.rs`. Menus, dialogs, toasts, the empty state, accounts, and stores use those strings. The desktop entry's generic name and comment are Norwegian too. The metainfo stays English.
+
+## 0.2.0 — 2026-12-02
 
 - Checking a second item while an undo toast is up no longer crashes the app (the replaced toast's `dismissed` handler re-borrowed the list state). The xvfb scroll test now checks two items in a row.
 - On the phone, quick add appends the item at the end of the list, scrolls to it, and keeps the keyboard focus for the next item. Before, only the first item of a quick series was added. The desktop entry still adds at the top.

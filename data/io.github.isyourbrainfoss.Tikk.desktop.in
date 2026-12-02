@@ -1,13 +1,13 @@
 [Desktop Entry]
 Name=Tikk
-GenericName=Tasks
-Comment=Tasks and shopping lists, online or off
+GenericName=Oppgaver
+Comment=Oppgaver og handlelister, med eller uten nett
 Exec=tikk
 Icon=io.github.isyourbrainfoss.Tikk
 Terminal=false
 Type=Application
 Categories=Office;ProjectManagement;GTK;GNOME;
-Keywords=todo;shopping;list;caldav;nextcloud;
+Keywords=todo;shopping;list;caldav;nextcloud;oppgave;handleliste;liste;
 StartupNotify=true
 DBusActivatable=false
 X-Purism-FormFactor=Workstation;Mobile;

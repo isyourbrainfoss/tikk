@@ -49,7 +49,7 @@ impl Window {
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
         banner.set_revealed(false);
-        banner.set_button_label(Some("Dismiss"));
+        banner.set_button_label(Some(text::DISMISS));
         banner.connect_button_clicked(|banner| banner.set_revealed(false));
         let chrome = SyncChrome::new();
 
@@ -103,11 +103,11 @@ impl Window {
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
         sidebar_toolbar.set_content(Some(&sidebar_box));
-        let sidebar_page = adw::NavigationPage::new(&sidebar_toolbar, "Lists");
+        let sidebar_page = adw::NavigationPage::new(&sidebar_toolbar, text::LISTS);
 
         let content_header = adw::HeaderBar::new();
         let sync_button = gtk::Button::from_icon_name("view-refresh-symbolic");
-        sync_button.set_tooltip_text(Some("Sync"));
+        sync_button.set_tooltip_text(Some(text::SYNC));
         content_header.pack_start(&sync_button);
         content_header.pack_start(&chrome.content_spinner);
         content_header.pack_start(&chrome.content_error);
@@ -127,7 +127,7 @@ impl Window {
         content_toolbar.add_top_bar(&content_header);
         content_toolbar.add_bottom_bar(&list_page.bottom_bar);
         content_toolbar.set_content(Some(&content_box));
-        let content_page = adw::NavigationPage::new(&content_toolbar, "Tasks");
+        let content_page = adw::NavigationPage::new(&content_toolbar, text::TASKS);
 
         let split = adw::NavigationSplitView::new();
         split.set_sidebar(Some(&sidebar_page));
@@ -284,7 +284,7 @@ impl WindowParts {
         let lists = with_store(&self.store, |db| db.lists().unwrap_or_default());
         if lists.is_empty() {
             self.stack.set_visible_child_name("empty");
-            self.content_page.set_title("Tasks");
+            self.content_page.set_title(text::TASKS);
             self.list_page.show_list(None);
             return;
         }
@@ -432,11 +432,11 @@ impl WindowParts {
 
     fn prompt_new_list(&self) {
         let entry = gtk::Entry::new();
-        entry.set_placeholder_text(Some("Name"));
-        let dialog = adw::AlertDialog::new(Some("New list"), Some("Name the list."));
+        entry.set_placeholder_text(Some(text::NAME));
+        let dialog = adw::AlertDialog::new(Some(text::NEW_LIST), Some(text::NEW_LIST_BODY));
         dialog.set_extra_child(Some(&entry));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("add", "Add");
+        dialog.add_response("cancel", text::CANCEL);
+        dialog.add_response("add", text::ADD);
         dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("add"));
         let ui = self.clone();
@@ -477,10 +477,10 @@ impl WindowParts {
         };
         let entry = gtk::Entry::new();
         entry.set_text(&current);
-        let dialog = adw::AlertDialog::new(Some("Rename list"), None);
+        let dialog = adw::AlertDialog::new(Some(text::RENAME_LIST), None);
         dialog.set_extra_child(Some(&entry));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("rename", "Rename");
+        dialog.add_response("cancel", text::CANCEL);
+        dialog.add_response("rename", text::RENAME);
         dialog.set_default_response(Some("rename"));
         let ui = self.clone();
         let entry_for_dialog = entry.clone();
@@ -504,13 +504,13 @@ impl WindowParts {
             db.list(id).ok().and_then(|list| list.href).is_some()
         });
         let body = if synced {
-            "The list is removed from Tikk. The calendar stays on the server."
+            text::DELETE_LIST_SYNCED
         } else {
-            "This deletes the list and its tasks from this device."
+            text::DELETE_LIST_LOCAL
         };
-        let dialog = adw::AlertDialog::new(Some("Delete list?"), Some(body));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("delete", "Delete");
+        let dialog = adw::AlertDialog::new(Some(text::DELETE_LIST_TITLE), Some(body));
+        dialog.add_response("cancel", text::CANCEL);
+        dialog.add_response("delete", text::DELETE);
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         let ui = self.clone();
         dialog.connect_response(None, move |dialog, response| {
@@ -546,13 +546,10 @@ impl WindowParts {
         {
             dropdown.set_selected(index as u32);
         }
-        let dialog = adw::AlertDialog::new(
-            Some(text::SORT_BY_STORE),
-            Some("Reorder the open items by this store. Subtasks stay with their parent."),
-        );
+        let dialog = adw::AlertDialog::new(Some(text::SORT_BY_STORE), Some(text::SORT_BODY));
         dialog.set_extra_child(Some(&dropdown));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("sort", "Sort");
+        dialog.add_response("cancel", text::CANCEL);
+        dialog.add_response("sort", text::SORT);
         dialog.set_response_appearance("sort", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("sort"));
         let ui = self.clone();
@@ -586,15 +583,15 @@ impl WindowParts {
                     .username
                     .clone()
                     .or_else(|| account.server_url.clone())
-                    .unwrap_or_else(|| "Account".into())
+                    .unwrap_or_else(|| text::ACCOUNT.into())
             })
             .collect();
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let dropdown = gtk::DropDown::from_strings(&refs);
         let dialog = adw::AlertDialog::new(Some(text::MOVE_TO_ACCOUNT), Some(text::PICK_ACCOUNT));
         dialog.set_extra_child(Some(&dropdown));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("move", "Move");
+        dialog.add_response("cancel", text::CANCEL);
+        dialog.add_response("move", text::MOVE);
         dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
         let ui = self.clone();
         let ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
@@ -789,11 +786,11 @@ async fn prepare_account(account: Account) -> Result<PreparedAccount, String> {
             let url = account
                 .server_url
                 .clone()
-                .ok_or_else(|| "account has no server".to_string())?;
+                .ok_or_else(|| text::ACCOUNT_NO_SERVER.to_string())?;
             let username = account
                 .username
                 .clone()
-                .ok_or_else(|| "account has no username".to_string())?;
+                .ok_or_else(|| text::ACCOUNT_NO_USERNAME.to_string())?;
             let password = accounts::load_password(account.id).await?;
             Ok((url, username, password))
         }
@@ -801,17 +798,15 @@ async fn prepare_account(account: Account) -> Result<PreparedAccount, String> {
             let path = account
                 .goa_account_id
                 .clone()
-                .ok_or_else(|| "account has no Online Accounts id".to_string())?;
+                .ok_or_else(|| text::ACCOUNT_NO_GOA.to_string())?;
             let listed = accounts::list_nextcloud().await?;
             let GoaList::Accounts(found) = listed else {
-                return Err("Online Accounts is not available".into());
+                return Err(text::GOA_MISSING.into());
             };
             let goa = found
                 .into_iter()
                 .find(|item| item.path == path)
-                .ok_or_else(|| {
-                    "That Nextcloud account is no longer in Online Accounts".to_string()
-                })?;
+                .ok_or_else(|| text::GOA_GONE.to_string())?;
             let password = accounts::password_for(&goa.path, goa.attention_needed).await?;
             let url = sync::server_base(&goa.uri)
                 .map_err(|err| err.to_string())?
@@ -870,10 +865,10 @@ fn install_actions(window: &Window) {
 
 fn app_menu() -> gio::Menu {
     let menu = gio::Menu::new();
-    menu.append(Some("New list"), Some("win.new-list"));
-    menu.append(Some("Accounts"), Some("win.accounts"));
+    menu.append(Some(text::NEW_LIST), Some("win.new-list"));
+    menu.append(Some(text::ACCOUNTS), Some("win.accounts"));
     menu.append(Some(text::STORES), Some("win.stores"));
-    menu.append(Some("Sync"), Some("win.sync"));
+    menu.append(Some(text::SYNC), Some("win.sync"));
     menu
 }
 
@@ -915,8 +910,8 @@ impl SyncChrome {
     fn new() -> Self {
         let sidebar_spinner = gtk::Spinner::new();
         let content_spinner = gtk::Spinner::new();
-        sidebar_spinner.set_tooltip_text(Some("Syncing"));
-        content_spinner.set_tooltip_text(Some("Syncing"));
+        sidebar_spinner.set_tooltip_text(Some(text::SYNC));
+        content_spinner.set_tooltip_text(Some(text::SYNC));
         sidebar_spinner.set_visible(false);
         content_spinner.set_visible(false);
         let sidebar_error = gtk::Image::from_icon_name("dialog-warning-symbolic");

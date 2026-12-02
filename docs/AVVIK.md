@@ -234,6 +234,38 @@ Show completed puts the completed rows back, per list. There is no switch that t
 
 Revert the list page and the window. Schema 2 still opens: `show_completed` defaults to off, and store tables can sit unused.
 
+## 2026-12-02 — Norwegian Bokmål in the shell
+
+### What
+
+Every string the user sees in the GTK shell is Norwegian Bokmål, and they all live in `src/ui/text.rs`. That includes menus, dialogs, toasts (`«Melk» fullført`, button `Angre`), the empty state, accounts, stores, and the errors the shell itself writes. A server or keyring failure still appends the underlying message, because that text comes from the library. The desktop file's generic name and comment are Norwegian. The AppStream metainfo stays English so the existing English captions remain valid. Code, commits, and docs stay in English. There is no gettext catalogue.
+
+### Why
+
+The owner uses the app in Norwegian. Shipping English menus on a Bokmål phone made the sync controls and the empty state harder to trust.
+
+### Files
+
+- `src/ui/text.rs`
+- `src/ui/window.rs`
+- `src/ui/accounts.rs`
+- `src/ui/list_page.rs`
+- `src/ui/task_row.rs`
+- `src/ui/stores_dialog.rs`
+- `data/io.github.isyourbrainfoss.Tikk.desktop.in`
+
+### sha256
+
+See the table below.
+
+### Off switch
+
+None. The strings are the program.
+
+### Rollback
+
+Revert this commit. Stored tasks are unchanged.
+
 ## sha256
 
 Computed with `sha256sum` after `cargo fmt`.
@@ -249,13 +281,13 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/sync/engine.rs` | `f49f1f0ed48ac4a540595e592da0acbfb8c4b7104f4bf65d4e961437ffa94064` |
 | `src/sync/plan.rs` | `9f9343539949b095ccf2d22a514de59cffa9ccf34b5124f629839e3db76f05f1` |
 | `src/order.rs` | `ade0ecd4ab46c76da00daf30bdb4e41f506e47b2c09805266a4f1436a215c504` |
-| `src/ui/list_page.rs` | `1465bee45bb303a6b698f2b7fede54d884c3f51f55648134d6a1271a71e20551` |
-| `src/ui/task_row.rs` | `a4b73d82a8295c0ef8f834888879890118f6bbd97e729d7466d7d79b3413e99c` |
-| `src/ui/window.rs` | `90be710c2e91701629dae95d6f0fb681aa2d76cacb63e7ceb1f86ad64e94c9f6` |
+| `src/ui/list_page.rs` | `632332f4c816cf0cf85f971a6ea974a230bc7a0272bbbfb2882c5ad07d2fafcc` |
+| `src/ui/task_row.rs` | `5368f547da95ba712363ec3d563a0a6c43d51830d4400bc0ae272b1cb3bc2d46` |
+| `src/ui/window.rs` | `6515ec9e28b87b7713dd1db932f55b77eb94a43335af9fb503468e947dc4b50d` |
 | `src/ui/nav.rs` | `58c7c6341f66177b3247efb506a12d5e3f034acb95be1f9eb032a81c56d7c172` |
-| `src/ui/text.rs` | `b95d3d23405c6429652bb51b769b12ae85e571695746274a7caf2b26c438a38e` |
-| `src/ui/accounts.rs` | `e7b507581b95f018e77877829f1b3a08cc16147a9d54657085b45d8dfe4e8f92` |
-| `src/ui/stores_dialog.rs` | `6805cfdd20fa4a7ec7c5f0bd0cbb6ef53bf9342f8d88e2e3df938ca6e09c6637` |
+| `src/ui/text.rs` | `1a18522185564cbb6212a04b1a0b7833fc7b683856b4b2ccf1d256ca4183f4f7` |
+| `src/ui/accounts.rs` | `2cf32d08fedc52a60d66e1700e17e54ee31a8a94ecb771ada03e19987b20fddb` |
+| `src/ui/stores_dialog.rs` | `d2aa12f2089dae9002fa15b43c45a9ca0114524f51f05cea6a16ce49741f00dd` |
 | `src/accounts/mod.rs` | `022a281bd7b6540e2920188aa2473aa96e4f5ad5d333b324d7b61444c53e2599` |
 | `src/accounts/goa.rs` | `45250b27d79ec28efb39e36ccc7737c0ec24f1ca694c4c75ff583f33dfae89b0` |
 | `src/accounts/secrets.rs` | `47550a728d935cf6e0ad91655302e94a77c7cad2ac6b49b9da2130fcf9d5aaed` |

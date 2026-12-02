@@ -1000,7 +1000,7 @@ impl ListPage {
         entry.set_text(&summary);
         let dialog = adw::AlertDialog::new(Some(text::RENAME), None);
         dialog.set_extra_child(Some(&entry));
-        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("cancel", text::CANCEL);
         dialog.add_response("rename", text::RENAME);
         dialog.set_default_response(Some("rename"));
         let page = self.clone();
@@ -1100,7 +1100,7 @@ impl ListPage {
         box_.append(&dropdown);
         box_.append(&aisle_box);
         dialog.set_extra_child(Some(&box_));
-        dialog.add_response("close", "Close");
+        dialog.add_response("close", text::CLOSE);
         dialog.connect_response(None, |dialog, _| {
             dialog.close();
         });

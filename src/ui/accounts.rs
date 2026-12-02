@@ -15,23 +15,21 @@ use crate::ui::text;
 
 pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn Fn()>) {
     let dialog = adw::PreferencesDialog::new();
-    dialog.set_title("Accounts");
+    dialog.set_title(text::ACCOUNTS);
     let page = adw::PreferencesPage::new();
-    page.set_title("Accounts");
-    page.set_description(
-        "Use a Nextcloud app password. Tikk stores it in the system keyring, not in its database.",
-    );
+    page.set_title(text::ACCOUNTS);
+    page.set_description(text::ACCOUNTS_INTRO);
 
     let cleartext = adw::PreferencesGroup::new();
-    cleartext.set_title("Clear text");
+    cleartext.set_title(text::CLEARTEXT_GROUP);
     cleartext.set_description(Some(text::CLEARTEXT_BANNER));
     cleartext.set_visible(false);
     page.add(&cleartext);
 
     let goa_group = adw::PreferencesGroup::new();
-    goa_group.set_title("GNOME Online Accounts");
-    let placeholder = plain_row("Looking up Online Accounts…");
-    placeholder.set_subtitle("This does not block the window.");
+    goa_group.set_title(text::GOA);
+    let placeholder = plain_row(text::GOA_LOOKUP);
+    placeholder.set_subtitle(text::GOA_LOOKUP_SUB);
     goa_group.add(&placeholder);
     page.add(&goa_group);
 
@@ -43,15 +41,13 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
         goa_group_fill.remove(&placeholder);
         match result {
             Ok(GoaList::Unavailable) => {
-                let row = plain_row("Online Accounts is not available");
-                row.set_subtitle(
-                    "The option is hidden when the service is not on the session bus.",
-                );
+                let row = plain_row(text::GOA_UNAVAILABLE);
+                row.set_subtitle(text::GOA_UNAVAILABLE_SUB);
                 goa_group_fill.add(&row);
             }
             Ok(GoaList::Accounts(found)) if found.is_empty() => {
-                let row = plain_row("No Nextcloud account");
-                row.set_subtitle("Add one in Settings → Online Accounts.");
+                let row = plain_row(text::GOA_NONE);
+                row.set_subtitle(text::GOA_NONE_SUB);
                 goa_group_fill.add(&row);
             }
             Ok(GoaList::Accounts(found)) => {
@@ -65,7 +61,7 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
                 }
             }
             Err(err) => {
-                let row = plain_row("Could not read Online Accounts");
+                let row = plain_row(text::GOA_READ_FAILED);
                 row.set_subtitle(&err);
                 goa_group_fill.add(&row);
             }
@@ -73,16 +69,14 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
     });
 
     let manual = adw::PreferencesGroup::new();
-    manual.set_title("App password");
-    manual.set_description(Some(
-        "In Nextcloud: Settings → Security → Devices & sessions → Create new app password.",
-    ));
+    manual.set_title(text::APP_PASSWORD);
+    manual.set_description(Some(text::APP_PASSWORD_HELP));
     let server = adw::EntryRow::new();
-    server.set_title("Server URL");
+    server.set_title(text::SERVER_URL);
     let username = adw::EntryRow::new();
-    username.set_title("Username");
+    username.set_title(text::USERNAME);
     let password = adw::PasswordEntryRow::new();
-    password.set_title("App password");
+    password.set_title(text::APP_PASSWORD);
     manual.add(&server);
     manual.add(&username);
     manual.add(&password);
@@ -92,7 +86,7 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
         cleartext_for_entry.set_visible(raw.starts_with("http://"));
     });
 
-    let add = gtk::Button::with_label("Add account");
+    let add = gtk::Button::with_label(text::ADD_ACCOUNT);
     add.add_css_class("suggested-action");
     add.set_margin_top(12);
     add.set_margin_bottom(6);
@@ -107,17 +101,11 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
         let user_text = username.text().trim().to_string();
         let password_text = password.text().to_string();
         if server_text.is_empty() || user_text.is_empty() || password_text.is_empty() {
-            complain(
-                &parent_window,
-                "Server, username, and app password are required.",
-            );
+            complain(&parent_window, text::FIELDS_REQUIRED);
             return;
         }
         let Ok(base) = server_base(&server_text) else {
-            complain(
-                &parent_window,
-                "The server URL needs http or https and a host.",
-            );
+            complain(&parent_window, text::BAD_URL);
             return;
         };
         let store_add = store_for_add.clone();
@@ -147,18 +135,23 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
     page.add(&manual);
 
     let current = adw::PreferencesGroup::new();
-    current.set_title("Saved accounts");
+    current.set_title(text::SAVED_ACCOUNTS);
     let saved = with_store(&store, |db| db.accounts().unwrap_or_default());
     if saved.is_empty() {
-        current.add(&plain_row("No accounts yet"));
+        current.add(&plain_row(text::NO_ACCOUNTS_YET));
     }
     for account in saved {
-        let row = plain_row(&account.username.clone().unwrap_or_else(|| "Account".into()));
+        let row = plain_row(
+            &account
+                .username
+                .clone()
+                .unwrap_or_else(|| text::ACCOUNT.into()),
+        );
         row.set_subtitle(match account.kind {
-            AccountKind::Goa => "GNOME Online Accounts",
-            AccountKind::Manual => "App password",
+            AccountKind::Goa => text::GOA,
+            AccountKind::Manual => text::APP_PASSWORD,
         });
-        let remove = gtk::Button::with_label("Remove");
+        let remove = gtk::Button::with_label(text::REMOVE);
         remove.add_css_class("destructive-action");
         let store = store.clone();
         let on_change = on_change.clone();
@@ -209,10 +202,10 @@ fn goa_row(
             && saved.goa_account_id.as_deref() == Some(account.path.as_str())
     });
     if already {
-        row.set_subtitle("Already added");
+        row.set_subtitle(text::ALREADY_ADDED);
         return row;
     }
-    let button = gtk::Button::with_label("Use");
+    let button = gtk::Button::with_label(text::USE);
     button.add_css_class("suggested-action");
     let store = store.clone();
     let on_change = on_change.clone();
@@ -261,7 +254,7 @@ fn save_manual_account(
         )
     });
     let Ok(id) = created else {
-        complain(parent, "Could not save the account.");
+        complain(parent, text::SAVE_ACCOUNT_FAILED);
         return;
     };
     let store = store.clone();
@@ -279,10 +272,7 @@ fn save_manual_account(
                 with_store(&store, |db| {
                     let _ = db.delete_account(id);
                 });
-                complain(
-                    &parent,
-                    &format!("Could not store the app password in the keyring: {err}"),
-                );
+                complain(&parent, &text::keyring_failed(&err));
             }
         },
     );
@@ -291,7 +281,7 @@ fn save_manual_account(
 fn confirm_cleartext(parent: &gtk::Widget, save: impl FnOnce() + 'static) {
     let save = Rc::new(std::cell::RefCell::new(Some(save)));
     let confirm = adw::AlertDialog::new(Some(text::CLEARTEXT_TITLE), Some(text::CLEARTEXT_BODY));
-    confirm.add_response("cancel", "Cancel");
+    confirm.add_response("cancel", text::CANCEL);
     confirm.add_response("add", text::ADD_ANYWAY);
     confirm.set_response_appearance("add", adw::ResponseAppearance::Destructive);
     confirm.connect_response(None, move |dialog, response| {
@@ -313,8 +303,8 @@ fn plain_row(title: &str) -> adw::ActionRow {
 }
 
 fn complain(parent: &gtk::Widget, message: &str) {
-    let alert = adw::AlertDialog::new(Some("Account"), Some(message));
-    alert.add_response("ok", "OK");
+    let alert = adw::AlertDialog::new(Some(text::ACCOUNT), Some(message));
+    alert.add_response("ok", text::OK);
     alert.present(Some(parent));
 }
 

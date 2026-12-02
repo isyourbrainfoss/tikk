@@ -1,71 +1,136 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! User-visible strings. English, in one place. Item names are quoted so a
-//! title that looks like the rest of the sentence stays distinct.
+//! User-visible strings. Norwegian Bokmål, in one place. Item names are
+//! quoted so a title that looks like the rest of the sentence stays distinct.
+//! Code, comments, and docs stay in English.
 
-pub const UNDO: &str = "Undo";
-pub const ADD_TASK: &str = "Add a task";
-pub const ADD_SUBTASK: &str = "Add a subtask";
-pub const DELETE: &str = "Delete";
-pub const RENAME: &str = "Rename";
-pub const MOVE_UP: &str = "Move up";
-pub const MOVE_DOWN: &str = "Move down";
-pub const SET_CATEGORY: &str = "Set category";
-pub const SHOW_COMPLETED: &str = "Show completed";
-pub const SORT_BY_STORE: &str = "Sort by store…";
-pub const MOVE_TO_ACCOUNT: &str = "Move to account…";
-pub const COMPLETED_SECTION: &str = "Completed";
-pub const NEW_LIST: &str = "New list";
-pub const ADD_ACCOUNT: &str = "Add account";
-pub const EMPTY_TITLE: &str = "No lists yet";
-pub const EMPTY_BODY: &str = "Add a Nextcloud account, or start a list that stays on this device.";
-pub const STORES: &str = "Stores";
-pub const ADD_STORE: &str = "Add store";
-pub const ADD_AISLE: &str = "Add aisle";
-pub const RESTORE_STORES: &str = "Restore default stores";
+pub const UNDO: &str = "Angre";
+pub const ADD_TASK: &str = "Legg til en oppgave";
+pub const ADD_SUBTASK: &str = "Legg til en underoppgave";
+pub const DELETE: &str = "Slett";
+pub const RENAME: &str = "Gi nytt navn";
+pub const MOVE_UP: &str = "Flytt opp";
+pub const MOVE_DOWN: &str = "Flytt ned";
+pub const SET_CATEGORY: &str = "Sett kategori";
+pub const SHOW_COMPLETED: &str = "Vis fullførte";
+pub const SORT_BY_STORE: &str = "Sorter etter butikk…";
+pub const MOVE_TO_ACCOUNT: &str = "Flytt til konto…";
+pub const COMPLETED_SECTION: &str = "Fullført";
+pub const NEW_LIST: &str = "Ny liste";
+pub const ADD_ACCOUNT: &str = "Legg til konto";
+pub const EMPTY_TITLE: &str = "Ingen lister ennå";
+pub const EMPTY_BODY: &str =
+    "Legg til en Nextcloud-konto, eller start en liste som blir på denne enheten.";
+pub const STORES: &str = "Butikker";
+pub const ADD_STORE: &str = "Legg til butikk";
+pub const ADD_AISLE: &str = "Legg til hylle";
+pub const RESTORE_STORES: &str = "Gjenopprett standardbutikkene";
 pub const ANNET: &str = "Annet";
-pub const ALREADY_ON_SERVER: &str = "This list is already on the server.";
+pub const ALREADY_ON_SERVER: &str = "Denne listen ligger allerede på serveren.";
 pub const PICK_ACCOUNT: &str =
-    "The next sync creates the calendar on this account and uploads the tasks.";
-pub const NO_ACCOUNT_YET: &str = "Add an account first.";
+    "Neste synkronisering oppretter kalenderen på denne kontoen og laster opp oppgavene.";
+pub const NO_ACCOUNT_YET: &str = "Legg til en konto først.";
 pub const CLEARTEXT_BANNER: &str =
-    "http:// sends the app password without encryption. Confirm before adding it.";
-pub const CLEARTEXT_TITLE: &str = "Send the password in clear text?";
-pub const CLEARTEXT_BODY: &str = "This server URL uses http://. Basic authentication sends the app password on the network without encryption.";
-pub const ADD_ANYWAY: &str = "Add anyway";
-pub const LIST_MENU: &str = "List";
+    "http:// sender apppassordet uten kryptering. Bekreft før du legger det til.";
+pub const CLEARTEXT_TITLE: &str = "Sende passordet i klartekst?";
+pub const CLEARTEXT_BODY: &str = "Denne serveradressen bruker http://. Basic-autentisering sender apppassordet på nettverket uten kryptering.";
+pub const ADD_ANYWAY: &str = "Legg til likevel";
+pub const LIST_MENU: &str = "Liste";
+pub const DISMISS: &str = "Lukk";
+pub const LISTS: &str = "Lister";
+pub const TASKS: &str = "Oppgaver";
+pub const SYNC: &str = "Synkroniser nå";
+pub const NAME: &str = "Navn";
+pub const NEW_LIST_BODY: &str = "Gi listen et navn.";
+pub const CANCEL: &str = "Avbryt";
+pub const ADD: &str = "Legg til";
+pub const RENAME_LIST: &str = "Gi listen nytt navn";
+pub const DELETE_LIST_TITLE: &str = "Slette listen?";
+pub const DELETE_LIST_SYNCED: &str =
+    "Listen fjernes fra Tikk. Kalenderen blir liggende på serveren.";
+pub const DELETE_LIST_LOCAL: &str = "Dette sletter listen og oppgavene fra denne enheten.";
+pub const SORT_BODY: &str =
+    "Sorter de åpne punktene etter denne butikken. Underoppgaver blir hos forelderen.";
+pub const SORT: &str = "Sorter";
+pub const ACCOUNT: &str = "Konto";
+pub const MOVE: &str = "Flytt";
+pub const ACCOUNTS: &str = "Kontoer";
+pub const CHECK: &str = "Merk av";
+pub const DRAG_REORDER: &str = "Dra for å endre rekkefølge";
+pub const TASK_MENU: &str = "Oppgavemeny";
+pub const CLOSE: &str = "Lukk";
+pub const SAVE: &str = "Lagre";
+pub const OK: &str = "OK";
+pub const DELETE_STORE: &str = "Slett butikk";
+pub const RENAME_STORE: &str = "Gi butikken nytt navn";
+pub const RENAME_AISLE: &str = "Gi hyllen nytt navn";
+pub const STORE_NOTE: &str =
+    "Coop Mega og Rema 1000 er redigerbare gjetninger, ikke offisielle butikkart.";
+pub const ACCOUNTS_INTRO: &str =
+    "Bruk et apppassord fra Nextcloud. Tikk lagrer det i systemnøkkelringen, ikke i databasen.";
+pub const CLEARTEXT_GROUP: &str = "Klartekst";
+pub const GOA: &str = "GNOME Online Accounts";
+pub const GOA_LOOKUP: &str = "Slår opp Online Accounts…";
+pub const GOA_LOOKUP_SUB: &str = "Dette blokkerer ikke vinduet.";
+pub const GOA_UNAVAILABLE: &str = "Online Accounts er ikke tilgjengelig";
+pub const GOA_UNAVAILABLE_SUB: &str = "Valget skjules når tjenesten ikke kjører på økta.";
+pub const GOA_NONE: &str = "Ingen Nextcloud-konto";
+pub const GOA_NONE_SUB: &str = "Legg til en under Innstillinger → Online Accounts.";
+pub const GOA_READ_FAILED: &str = "Kunne ikke lese Online Accounts";
+pub const APP_PASSWORD: &str = "Apppassord";
+pub const APP_PASSWORD_HELP: &str =
+    "I Nextcloud: Innstillinger → Sikkerhet → Enheter og økter → Opprett nytt apppassord.";
+pub const SERVER_URL: &str = "Serveradresse";
+pub const USERNAME: &str = "Brukernavn";
+pub const FIELDS_REQUIRED: &str = "Server, brukernavn og apppassord må fylles ut.";
+pub const BAD_URL: &str = "Serveradressen må ha http eller https og et vertsnavn.";
+pub const SAVED_ACCOUNTS: &str = "Lagrede kontoer";
+pub const NO_ACCOUNTS_YET: &str = "Ingen kontoer ennå";
+pub const REMOVE: &str = "Fjern";
+pub const ALREADY_ADDED: &str = "Allerede lagt til";
+pub const USE: &str = "Bruk";
+pub const SAVE_ACCOUNT_FAILED: &str = "Kunne ikke lagre kontoen.";
+pub const ACCOUNT_NO_SERVER: &str = "Kontoen har ingen server.";
+pub const ACCOUNT_NO_USERNAME: &str = "Kontoen har ingen brukernavn.";
+pub const ACCOUNT_NO_GOA: &str = "Kontoen har ingen Online Accounts-id.";
+pub const GOA_MISSING: &str = "Online Accounts er ikke tilgjengelig.";
+pub const GOA_GONE: &str = "Nextcloud-kontoen finnes ikke lenger i Online Accounts.";
 
 pub fn open_count(count: i64) -> String {
     if count == 1 {
-        "1 open".to_string()
+        "1 åpen".to_string()
     } else {
-        format!("{count} open")
+        format!("{count} åpne")
     }
 }
 
 pub fn done(name: &str) -> String {
-    format!("«{name}» done")
+    format!("«{name}» fullført")
 }
 
 pub fn deleted(name: &str) -> String {
-    format!("«{name}» deleted")
+    format!("«{name}» slettet")
 }
 
 pub fn next_occurrence(name: &str, when: &str) -> String {
-    format!("«{name}» next {when}")
+    format!("«{name}» neste {when}")
 }
 
 pub fn done_repeat_kept(name: &str) -> String {
-    format!("«{name}» done. The repeat rule was not moved.")
+    format!("«{name}» fullført. Gjentakelsen ble ikke flyttet.")
 }
 
 pub fn sorted(store: &str) -> String {
-    format!("Sorted by {store}")
+    format!("Sortert etter {store}")
 }
 
 pub fn already_sorted(store: &str) -> String {
-    format!("Already in {store} order")
+    format!("Allerede i {store}-rekkefølge")
 }
 
 pub fn category_set(name: &str, aisle: &str) -> String {
     format!("«{name}» → {aisle}")
+}
+
+pub fn keyring_failed(err: &str) -> String {
+    format!("Kunne ikke lagre apppassordet i nøkkelringen: {err}")
 }

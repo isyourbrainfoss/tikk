@@ -58,7 +58,7 @@ fn rebuild(content: &gtk::Box, store: &Arc<Mutex<Store>>, parent: &gtk::Widget) 
             let name_for_ask = name_done.clone();
             ask_name(
                 &parent_for_ask,
-                "Rename store",
+                text::RENAME_STORE,
                 &name_for_ask,
                 move |new_name| {
                     with_store(&store_rename, |db| {
@@ -141,7 +141,7 @@ fn rebuild(content: &gtk::Box, store: &Arc<Mutex<Store>>, parent: &gtk::Widget) 
                 let parent_for_ask = parent_done.clone();
                 ask_name(
                     &parent_for_ask,
-                    "Rename aisle",
+                    text::RENAME_AISLE,
                     &aisle_for_ask,
                     move |new_name| {
                         with_store(&store_edit, |db| {
@@ -232,7 +232,7 @@ fn rebuild(content: &gtk::Box, store: &Arc<Mutex<Store>>, parent: &gtk::Widget) 
         });
         group.add(&add_aisle);
 
-        let delete_store = gtk::Button::with_label("Delete store");
+        let delete_store = gtk::Button::with_label(text::DELETE_STORE);
         delete_store.add_css_class("destructive-action");
         delete_store.set_margin_top(6);
         let store_delete = store.clone();
@@ -280,9 +280,7 @@ fn rebuild(content: &gtk::Box, store: &Arc<Mutex<Store>>, parent: &gtk::Widget) 
     });
     content.append(&restore);
 
-    let note = gtk::Label::new(Some(
-        "Coop Mega and Rema 1000 are editable guesses, not official floor plans.",
-    ));
+    let note = gtk::Label::new(Some(text::STORE_NOTE));
     note.set_wrap(true);
     note.set_xalign(0.0);
     note.add_css_class("dim-label");
@@ -302,8 +300,8 @@ fn ask_name(parent: &gtk::Widget, title: &str, current: &str, done: impl FnOnce(
     entry.set_text(current);
     let dialog = adw::AlertDialog::new(Some(title), None);
     dialog.set_extra_child(Some(&entry));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("ok", "Save");
+    dialog.add_response("cancel", text::CANCEL);
+    dialog.add_response("ok", text::SAVE);
     dialog.set_default_response(Some("ok"));
     let entry_for = entry.clone();
     dialog.connect_response(None, move |dialog, response| {
