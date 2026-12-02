@@ -61,25 +61,9 @@ impl TaskRow {
         indent.set_size_request((spec.depth.min(6) as i32) * 26, 1);
         body.append(&indent);
 
-        let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        handle.add_css_class("drag-handle");
-        handle.set_size_request(48, 48);
-        handle.set_tooltip_text(Some("Drag to reorder"));
-        let icon = gtk::Image::from_icon_name("view-list-symbolic");
-        icon.set_halign(gtk::Align::Center);
-        icon.set_valign(gtk::Align::Center);
-        handle.append(&icon);
-        let drag = gtk::DragSource::new();
-        drag.set_actions(gtk::gdk::DragAction::MOVE);
-        let drag_id = spec.id;
-        drag.connect_prepare(move |_, _, _| {
-            Some(gtk::gdk::ContentProvider::for_value(&drag_id.to_value()))
-        });
-        handle.add_controller(drag);
-        body.append(&handle);
-
         let expand_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        expand_slot.set_size_request(28, 1);
+        expand_slot.set_size_request(36, 1);
+        expand_slot.set_halign(gtk::Align::Center);
         let expand = gtk::Button::from_icon_name(if spec.expanded {
             "pan-down-symbolic"
         } else {
@@ -135,6 +119,29 @@ impl TaskRow {
         });
         title.add_controller(click);
         body.append(&title);
+
+        let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        handle.add_css_class("drag-handle");
+        handle.set_size_request(40, 48);
+        handle.set_tooltip_text(Some("Drag to reorder"));
+        let icon = gtk::Image::from_icon_name("list-drag-handle-symbolic");
+        icon.set_halign(gtk::Align::Center);
+        icon.set_valign(gtk::Align::Center);
+        handle.append(&icon);
+        let drag = gtk::DragSource::new();
+        drag.set_actions(gtk::gdk::DragAction::MOVE);
+        let drag_id = spec.id;
+        drag.connect_prepare(move |_, _, _| {
+            Some(gtk::gdk::ContentProvider::for_value(&drag_id.to_value()))
+        });
+        let drag_body = body.clone();
+        drag.connect_drag_begin(move |source, _| {
+            // Show the row itself under the finger instead of a generic icon.
+            let paintable = gtk::WidgetPaintable::new(Some(&drag_body));
+            source.set_icon(Some(&paintable), drag_body.width() - 60, 24);
+        });
+        handle.add_controller(drag);
+        body.append(&handle);
 
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("view-more-symbolic");
