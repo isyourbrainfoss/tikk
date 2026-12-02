@@ -2,6 +2,9 @@
 
 ## 0.2.0 — unreleased
 
+- Checking a second item while an undo toast is up no longer crashes the app (the replaced toast's `dismissed` handler re-borrowed the list state). The xvfb scroll test now checks two items in a row.
+- On the phone, quick add appends the item at the end of the list, scrolls to it, and keeps the keyboard focus for the next item. Before, only the first item of a quick series was added. The desktop entry still adds at the top.
+- Task rows: the checkbox column sits right after the tree column, the drag handle uses the drag-handle icon at the end of the row, and a drag shows the row under the finger.
 - Newly written iCalendar lines fold at 75 octets, on UTF-8 character boundaries (RFC 5545 §3.1).
 - `STATUS:CANCELLED` is closed, the same as a completed task, so it stays out of the open list.
 - Completing a task with a simple `RRULE` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, plus `INTERVAL`, `BYDAY`, `UNTIL`, and `COUNT`) moves `DUE` and `DTSTART` to the next occurrence and leaves the task open. Other repeat rules are completed once, and the app says they were not moved.

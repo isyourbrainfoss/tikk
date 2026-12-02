@@ -336,15 +336,21 @@ impl ListPage {
             return;
         };
         let store = self.state.borrow().store.clone();
+        // The phone entry sits under the list, so a new item goes to the end,
+        // next to where it was typed. The desktop entry sits on top, so a new
+        // item goes first (as in Nextcloud Tasks).
+        let at_end = self.bottom_bar.is_visible();
         let order = with_store(&store, |db| {
             db.tasks(list_id).ok().map(|tasks| {
-                tasks
+                let orders = tasks
                     .iter()
                     .filter(|task| task.parent_uid.is_none())
-                    .filter_map(|task| task.sort_order)
-                    .min()
-                    .map(|order| order - 1)
-                    .unwrap_or(0)
+                    .filter_map(|task| task.sort_order);
+                if at_end {
+                    orders.max().map(|order| order + 1).unwrap_or(0)
+                } else {
+                    orders.min().map(|order| order - 1).unwrap_or(0)
+                }
             })
         });
         let Some(order) = order else {
@@ -358,9 +364,24 @@ impl ListPage {
             return;
         }
         entry.set_text("");
-        entry.grab_focus();
-        self.rebuild_preserving();
-        (self.state.borrow().on_edit)();
+        if at_end {
+            self.rebuild();
+        } else {
+            self.rebuild_preserving();
+        }
+        let on_edit = self.state.borrow().on_edit.clone();
+        on_edit();
+        // Keep typing: the rebuild and the list reload can move focus, so take
+        // it back once they are done. On the phone, show the new last item.
+        let entry = entry.clone();
+        let page = self.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
+            entry.grab_focus();
+            if at_end {
+                let adj = page.scrolled.vadjustment();
+                adj.set_value(adj.upper() - adj.page_size());
+            }
+        });
     }
 
     fn begin_check(&self, id: i64) {
@@ -482,7 +503,10 @@ impl ListPage {
     }
 
     fn dismiss_toast_widget(&self) {
-        if let Some(toast) = self.state.borrow_mut().toast.take() {
+        // Take the toast out before dismissing it: `dismissed` runs synchronously
+        // and finishes the pending action, which borrows the state again.
+        let toast = self.state.borrow_mut().toast.take();
+        if let Some(toast) = toast {
             toast.dismiss();
         }
     }
@@ -1593,6 +1617,33 @@ pub fn run_scroll_self_test() -> Result<(), String> {
         ));
     }
     assert_scroll("after cycles", before, page.testing_value(), &page)?;
+
+    // Two checks in a row: the second toast replaces the first, which commits
+    // the first check. This used to panic (RefCell re-borrow in `dismissed`).
+    let second = *ids.get(32).ok_or_else(|| "missing row".to_string())?;
+    page.testing_focus_and_activate(target)?;
+    pump(4);
+    page.testing_focus_and_activate(second)?;
+    pump(6);
+    if !page.testing_task_completed(target) {
+        return Err("the first check was not committed by the second toast".into());
+    }
+    assert_scroll("second check", before, page.testing_value(), &page)?;
+    page.testing_undo();
+    pump(12);
+    if page.testing_task_completed(second) {
+        return Err("undo of the second check wrote the completion".into());
+    }
+    assert_scroll("undo second check", before, page.testing_value(), &page)?;
+    page.set_show_completed(true);
+    pump(8);
+    page.testing_focus_and_activate(target)?;
+    pump(12);
+    if page.testing_task_completed(target) {
+        return Err("uncheck of a committed row left it completed".into());
+    }
+    page.set_show_completed(false);
+    pump(8);
 
     page.set_show_completed(true);
     pump(8);
