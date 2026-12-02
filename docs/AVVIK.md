@@ -6,7 +6,7 @@ The app id is `io.github.isyourbrainfoss.Tikk`. The binary is `tikk`. The develo
 
 A safety snapshot job on this desk also runs `git push origin mvp:main`. That fast-forward is what updated `main` and made GitHub mark pull request 1 merged. The workflow therefore also runs on a push to `mvp`, so a later fix still starts CI. This session's own pushes are `git push origin mvp` only.
 
-This app has not been run on a phone. GNOME Online Accounts has not been tried against a real session bus on a device. The Flatpak secret portal has not been tried inside a Flatpak. `meson`, `ninja`, and `xvfb-run` are not installed on this desk, and installing packages needs a password that was not available. The scroll self-test and the screenshots were run here on the existing display (`GDK_BACKEND=x11`). Sway tiles every window, so when `SWAYSOCK` is set the capture floats the Tikk window at `TIKK_SIZE` and exits if the size still does not match. CI runs the same binary under Xvfb, plus fmt, clippy, the unit tests, and appstream and desktop-file validation.
+This app has not been run on a phone. GNOME Online Accounts has not been tried against a real session bus on a device. The Flatpak secret portal has not been tried inside a Flatpak. `meson`, `ninja`, and `xvfb-run` are not installed on this desk, and installing packages needs a password that was not available. The scroll self-test and the screenshots were run here on the existing display (`GDK_BACKEND=x11`). Sway tiles every window, so when `SWAYSOCK` is set the capture floats the Tikk window at `TIKK_SIZE` and exits if the size is still more than 16 px off. Under Xvfb the realized window is about 10 px smaller than the request (360×720 came back 350×710 on the Ubuntu runner). The PNGs in `screenshots/` were taken on this desk and are 360×720 and 1280×800. CI runs the same binary under Xvfb, plus fmt, clippy, the unit tests, and appstream and desktop-file validation.
 
 `Cargo.toml` sets `rust-version = "1.85"` so dependency resolution stays conservative. The practical floor is Rust 1.95, because `oo7` 0.7.3 requires it. The desk compiler is rustc 1.100.1. The Flatpak build uses `org.freedesktop.Sdk.Extension.rust-stable` 26.08. Crates were kept on versions that compiler can build (`icalendar` 0.17.6, `gtk4` 0.10, `libadwaita` 0.8, `libdav` 0.11.2). If the SDK rejects a crate, pin an older release of that crate. Do not drop `oo7` 0.7 first.
 
@@ -192,6 +192,6 @@ Computed with `sha256sum` after `cargo fmt`.
 | `src/sync/plan.rs` | `9f9343539949b095ccf2d22a514de59cffa9ccf34b5124f629839e3db76f05f1` |
 | `src/ui/list_page.rs` | `da73df6b6c0d3d57dcb35094e1453fb2cfafd2d8a2c8a3fc9cfe83f76cc10ce0` |
 | `src/ui/task_row.rs` | `2328d1e79344f960b3d041034cf3ff967f20175d84bf0d8e75ef9dbfab505e55` |
-| `src/ui/window.rs` | `2b6d95ac19adc7b251de6f29f8f16b70a1ef1834d69a6b29387534c9f7da97d8` |
+| `src/ui/window.rs` | `fa6a04be0b4c5ebd167e7d53c37654a227fb2d14c3482b620ab6b3bf197b3ee4` |
 | `src/accounts/goa.rs` | `45250b27d79ec28efb39e36ccc7737c0ec24f1ca694c4c75ff583f33dfae89b0` |
 | `src/accounts/secrets.rs` | `47550a728d935cf6e0ad91655302e94a77c7cad2ac6b49b9da2130fcf9d5aaed` |

@@ -609,7 +609,10 @@ fn schedule_capture(window: &Window) {
             if let Some((want_w, want_h)) = capture_size() {
                 let width = ui.window.width();
                 let height = ui.window.height();
-                if (width - want_w).abs() > 4 || (height - want_h).abs() > 4 {
+                // Xvfb realizes the window about 10px under the request (a
+                // 360×720 default came back 350×710). A tiled Sway window is
+                // hundreds of pixels off, which this still rejects.
+                if (width - want_w).abs() > 16 || (height - want_h).abs() > 16 {
                     if attempt < 40 {
                         if attempt % 5 == 0 {
                             nudge_tiling_wm();
