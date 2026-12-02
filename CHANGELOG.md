@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.1.0 — unreleased
+
+- Several lists, nested subtasks, and a quick-add field that stays focused.
+- Checking an item keeps it in place, struck through, until the undo toast ends. Then it moves into Done.
+- Offline SQLite store, and two-way CalDAV sync with Nextcloud.
+- A Nextcloud account from GNOME Online Accounts, or a manual app password kept in the keyring.

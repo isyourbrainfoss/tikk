@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use adw::prelude::*;
 use gtk::glib;
-use gtk::prelude::*;
 
 use crate::demo;
 use crate::paths;
@@ -35,13 +34,13 @@ pub fn run() -> glib::ExitCode {
             eprintln!("tikk: could not seed the demo: {err}");
         }
     }
-    apply_color_scheme();
     let store = Arc::new(Mutex::new(store));
     let app = adw::Application::builder()
         .application_id(crate::APP_ID)
         .build();
     let store_for_window = store.clone();
     app.connect_activate(move |app| {
+        apply_color_scheme();
         if let Some(window) = app.active_window() {
             window.present();
             return;

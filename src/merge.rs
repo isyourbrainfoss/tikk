@@ -150,11 +150,7 @@ fn normalize_newlines(value: &str) -> String {
 
 fn normalize_to(value: &str, nl: &str) -> String {
     let lf = normalize_newlines(value);
-    if nl == "\n" {
-        lf
-    } else {
-        lf.replace('\n', nl)
-    }
+    if nl == "\n" { lf } else { lf.replace('\n', nl) }
 }
 
 #[cfg(test)]
@@ -182,7 +178,11 @@ mod tests {
     #[test]
     fn unchanged_local_is_byte_for_byte() {
         let base = cal("A", "20260101T000000Z", "X-FOO:base\n");
-        let local = cal("B", "20260201T000000Z", "X-FOO:base\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:ping\nEND:VALARM\n");
+        let local = cal(
+            "B",
+            "20260201T000000Z",
+            "X-FOO:base\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:ping\nEND:VALARM\n",
+        );
         let merged = merge(&base, &local, &base);
         assert_eq!(merged, local);
     }
@@ -196,7 +196,10 @@ mod tests {
         let fields = crate::ics::first_todo(&merged).unwrap();
         assert_eq!(fields.summary, "C");
         assert!(merged.contains("X-FOO:remote"));
-        assert_eq!(fields.raw_last_modified.as_deref(), Some("20260301T000000Z"));
+        assert_eq!(
+            fields.raw_last_modified.as_deref(),
+            Some("20260301T000000Z")
+        );
 
         let local_newer = cal("B", "20260401T000000Z", "X-FOO:local\n");
         let remote_older = cal("C", "20260301T000000Z", "X-FOO:remote\n");
@@ -207,20 +210,24 @@ mod tests {
 
     #[test]
     fn missing_last_modified_loses_to_a_present_stamp() {
-        let base = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:1@tikk\nSUMMARY:A\nEND:VTODO\nEND:VCALENDAR\n";
-        let local = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:1@tikk\nSUMMARY:B\nEND:VTODO\nEND:VCALENDAR\n";
+        let base =
+            "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:1@tikk\nSUMMARY:A\nEND:VTODO\nEND:VCALENDAR\n";
+        let local =
+            "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:1@tikk\nSUMMARY:B\nEND:VTODO\nEND:VCALENDAR\n";
         let remote = cal("C", "20260301T000000Z", "");
         let merged = merge(base, local, &remote);
         assert_eq!(crate::ics::first_todo(&merged).unwrap().summary, "C");
 
-        let both_missing_remote = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:1@tikk\nSUMMARY:C\nEND:VTODO\nEND:VCALENDAR\n";
+        let both_missing_remote =
+            "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:1@tikk\nSUMMARY:C\nEND:VTODO\nEND:VCALENDAR\n";
         let merged = merge(base, local, both_missing_remote);
         assert_eq!(crate::ics::first_todo(&merged).unwrap().summary, "B");
     }
 
     #[test]
     fn component_blob_is_opaque_and_one_side_keeps_bytes() {
-        let alarm = "BEGIN:VALARM\nACTION:DISPLAY\nRELATED-TO:inside-alarm\nDESCRIPTION:ping\nEND:VALARM\n";
+        let alarm =
+            "BEGIN:VALARM\nACTION:DISPLAY\nRELATED-TO:inside-alarm\nDESCRIPTION:ping\nEND:VALARM\n";
         let base = cal("A", "20260101T000000Z", alarm);
         let local = cal("B", "20260201T000000Z", alarm);
         let remote_alarm = "BEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:other\nEND:VALARM\n";

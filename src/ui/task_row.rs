@@ -13,7 +13,13 @@ pub struct RowSpec {
     pub expanded: bool,
 }
 
-pub fn row<F, G, H, I>(spec: &RowSpec, on_toggle: F, on_expand: G, on_subtask: H, on_delete: I) -> gtk::ListBoxRow
+pub fn row<F, G, H, I>(
+    spec: &RowSpec,
+    on_toggle: F,
+    on_expand: G,
+    on_subtask: H,
+    on_delete: I,
+) -> gtk::ListBoxRow
 where
     F: Fn(bool) + 'static,
     G: Fn() + 'static,

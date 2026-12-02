@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use gtk::prelude::*;
 
 use crate::accounts::{self, GoaList};
 use crate::store::{AccountKind, Store};
@@ -85,8 +84,12 @@ impl Window {
         menu_button.set_primary(true);
         sidebar_header.pack_end(&menu_button);
 
+        let lists_scroll = gtk::ScrolledWindow::new();
+        lists_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        lists_scroll.set_vexpand(true);
+        lists_scroll.set_child(Some(&lists));
         let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        sidebar_box.append(&lists);
+        sidebar_box.append(&lists_scroll);
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
         sidebar_toolbar.set_content(Some(&sidebar_box));
@@ -215,10 +218,6 @@ impl Window {
             glib::ControlFlow::Continue
         });
     }
-
-    fn request_sync(&self) {
-        self.clone_handle().request_sync();
-    }
 }
 
 /// Widgets the callbacks share. The sync handle's channels are cloned so this
@@ -305,7 +304,10 @@ impl WindowParts {
 
     fn create_list(&self, name: &str) {
         let id = with_store(&self.store, |db| {
-            let account = db.accounts().ok().and_then(|accounts| accounts.first().map(|account| account.id));
+            let account = db
+                .accounts()
+                .ok()
+                .and_then(|accounts| accounts.first().map(|account| account.id));
             db.create_list(name, account).ok()
         });
         if let Some(id) = id {
@@ -384,7 +386,9 @@ impl WindowParts {
             return None;
         }
         with_store(&self.store, |db| {
-            db.lists().ok().and_then(|lists| lists.get(index as usize).map(|list| list.id))
+            db.lists()
+                .ok()
+                .and_then(|lists| lists.get(index as usize).map(|list| list.id))
         })
     }
 
@@ -408,20 +412,20 @@ impl WindowParts {
         }
         for account in accounts {
             match prepare_account(&account) {
-            Ok((url, username, password)) => {
-                let command = Command::Sync {
-                    store: self.store.clone(),
-                    account_id: account.id,
-                    server_url: url,
-                    username,
-                    password,
-                };
-                if self.sync_commands.try_send(command).is_err() {
-                    self.sync_again.set(true);
+                Ok((url, username, password)) => {
+                    let command = Command::Sync {
+                        store: self.store.clone(),
+                        account_id: account.id,
+                        server_url: url,
+                        username,
+                        password,
+                    };
+                    if self.sync_commands.try_send(command).is_err() {
+                        self.sync_again.set(true);
+                    }
                 }
+                Err(err) => self.show_error(&err),
             }
-            Err(err) => self.show_error(&err),
-        }
         }
     }
 
@@ -452,7 +456,10 @@ impl WindowParts {
 
     fn select_named(&self, name: &str) {
         let lists = with_store(&self.store, |db| db.lists().unwrap_or_default());
-        if let Some(list) = lists.iter().find(|list| list.display_name.eq_ignore_ascii_case(name)) {
+        if let Some(list) = lists
+            .iter()
+            .find(|list| list.display_name.eq_ignore_ascii_case(name))
+        {
             self.reload_lists(Some(list.id));
             if self.window.default_width() < 600 || self.split.is_collapsed() {
                 self.split.set_collapsed(true);
@@ -467,8 +474,15 @@ impl WindowParts {
         let height = self.window.height().max(1);
         let paintable = gtk::WidgetPaintable::new(Some(&self.window));
         let snapshot = gtk::Snapshot::new();
-        gtk::gdk::prelude::PaintableExt::snapshot(&paintable, &snapshot, width as f64, height as f64);
-        let node = snapshot.to_node().ok_or_else(|| "empty snapshot".to_string())?;
+        gtk::gdk::prelude::PaintableExt::snapshot(
+            &paintable,
+            &snapshot,
+            width as f64,
+            height as f64,
+        );
+        let node = snapshot
+            .to_node()
+            .ok_or_else(|| "empty snapshot".to_string())?;
         let renderer = self
             .window
             .renderer()
@@ -479,9 +493,7 @@ impl WindowParts {
     }
 }
 
-fn prepare_account(
-    account: &crate::store::Account,
-) -> Result<(String, String, String), String> {
+fn prepare_account(account: &crate::store::Account) -> Result<(String, String, String), String> {
     match account.kind {
         AccountKind::Manual => {
             let url = account
@@ -507,11 +519,11 @@ fn prepare_account(
             let goa = found
                 .into_iter()
                 .find(|item| item.path == path)
-                .ok_or_else(|| "That Nextcloud account is no longer in Online Accounts".to_string())?;
-            let password = accounts::block_on(accounts::password_for(
-                &goa.path,
-                goa.attention_needed,
-            ))?;
+                .ok_or_else(|| {
+                    "That Nextcloud account is no longer in Online Accounts".to_string()
+                })?;
+            let password =
+                accounts::block_on(accounts::password_for(&goa.path, goa.attention_needed))?;
             let url = sync::server_base(&goa.uri)
                 .map_err(|err| err.to_string())?
                 .to_string();
@@ -572,10 +584,11 @@ fn schedule_capture(window: &Window) {
     let ui = window.clone_handle();
     glib::timeout_add_local_once(Duration::from_millis(600), move || {
         if let Ok(name) = std::env::var("TIKK_CAPTURE_LIST") {
-            let wanted = match name.to_ascii_lowercase().as_str() {
+            let lowered = name.to_ascii_lowercase();
+            let wanted = match lowered.as_str() {
                 "handleliste" => "Handleliste",
                 "work" => "Work",
-                other => other,
+                _ => name.as_str(),
             };
             ui.select_named(wanted);
         }

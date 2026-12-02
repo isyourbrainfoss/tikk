@@ -30,7 +30,7 @@ pub fn seed_demo_if_empty(store: &Store) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{build_tree, FlatTask};
+    use crate::model::{FlatTask, build_tree};
     use crate::store::Store;
 
     #[test]
@@ -40,10 +40,21 @@ mod tests {
         seed_demo_if_empty(&store).unwrap();
         let lists = store.lists().unwrap();
         assert_eq!(lists.len(), 2);
-        let shop = lists.iter().find(|list| list.display_name == "Handleliste").unwrap();
+        let shop = lists
+            .iter()
+            .find(|list| list.display_name == "Handleliste")
+            .unwrap();
         let tasks = store.tasks(shop.id).unwrap();
-        assert!(tasks.iter().any(|task| task.summary == "Brunost" && task.completed));
-        assert!(tasks.iter().any(|task| task.summary == "Gulost" && !task.completed));
+        assert!(
+            tasks
+                .iter()
+                .any(|task| task.summary == "Brunost" && task.completed)
+        );
+        assert!(
+            tasks
+                .iter()
+                .any(|task| task.summary == "Gulost" && !task.completed)
+        );
         let open: Vec<FlatTask> = tasks
             .iter()
             .filter(|task| !task.completed)

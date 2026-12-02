@@ -42,8 +42,5 @@ pub async fn load_password(account_id: i64) -> Result<String, String> {
 pub async fn delete_password(account_id: i64) -> Result<(), String> {
     let keyring = oo7::Keyring::new().await.map_err(|err| err.to_string())?;
     let attrs = attributes(account_id);
-    keyring
-        .delete(&attrs)
-        .await
-        .map_err(|err| err.to_string())
+    keyring.delete(&attrs).await.map_err(|err| err.to_string())
 }

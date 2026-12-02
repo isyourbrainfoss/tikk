@@ -4,7 +4,7 @@
 mod goa;
 mod secrets;
 
-pub use goa::{list_nextcloud, password_for, GoaAccount, GoaList};
+pub use goa::{GoaAccount, GoaList, list_nextcloud, password_for};
 pub use secrets::{delete_password, load_password, store_password};
 
 use std::future::Future;

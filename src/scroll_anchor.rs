@@ -36,9 +36,9 @@ pub fn capture(
 ) -> Option<Anchor> {
     let top = value + 0.5;
     let bottom = value + page_size;
-    let row = rows.iter().find(|row| {
-        !skip.contains(&row.id) && row.y + row.height > top && row.y < bottom
-    })?;
+    let row = rows
+        .iter()
+        .find(|row| !skip.contains(&row.id) && row.y + row.height > top && row.y < bottom)?;
     Some(Anchor {
         row_id: row.id,
         relative_y: row.y - value,
@@ -72,10 +72,26 @@ mod tests {
 
     fn sample() -> Vec<RowGeom> {
         vec![
-            RowGeom { id: 1, y: 0.0, height: 56.0 },
-            RowGeom { id: 2, y: 444.0, height: 56.0 },
-            RowGeom { id: 3, y: 504.0, height: 56.0 },
-            RowGeom { id: 4, y: 560.0, height: 56.0 },
+            RowGeom {
+                id: 1,
+                y: 0.0,
+                height: 56.0,
+            },
+            RowGeom {
+                id: 2,
+                y: 444.0,
+                height: 56.0,
+            },
+            RowGeom {
+                id: 3,
+                y: 504.0,
+                height: 56.0,
+            },
+            RowGeom {
+                id: 4,
+                y: 560.0,
+                height: 56.0,
+            },
         ]
     }
 

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ics;
 
@@ -339,13 +339,25 @@ impl Store {
         if let Some(order) = sort_order {
             raw = ics::set_sort_order(&raw, order, &now)?;
         }
-        let id = self.insert_raw(list_id, None, None, &raw, None, true, false)?;
+        let id = self.insert_raw(NewTask {
+            list_id,
+            href: None,
+            etag: None,
+            raw: &raw,
+            base: None,
+            dirty: true,
+            tombstone: false,
+        })?;
         self.task(id)
     }
 
     pub fn task(&self, id: i64) -> Result<Task, StoreError> {
         self.conn
-            .query_row(&format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1"), [id], map_task)
+            .query_row(
+                &format!("SELECT {TASK_COLS} FROM tasks WHERE id = ?1"),
+                [id],
+                map_task,
+            )
             .map_err(db_err)
     }
 
@@ -509,19 +521,27 @@ impl Store {
                 .map_err(db_err)?;
             return Ok(existing.id);
         }
-        self.insert_raw(list_id, Some(href), Some(etag), raw, Some(raw), false, false)
+        self.insert_raw(NewTask {
+            list_id,
+            href: Some(href),
+            etag: Some(etag),
+            raw,
+            base: Some(raw),
+            dirty: false,
+            tombstone: false,
+        })
     }
 
-    fn insert_raw(
-        &self,
-        list_id: i64,
-        href: Option<&str>,
-        etag: Option<&str>,
-        raw: &str,
-        base: Option<&str>,
-        dirty: bool,
-        tombstone: bool,
-    ) -> Result<i64, StoreError> {
+    fn insert_raw(&self, task: NewTask<'_>) -> Result<i64, StoreError> {
+        let NewTask {
+            list_id,
+            href,
+            etag,
+            raw,
+            base,
+            dirty,
+            tombstone,
+        } = task;
         let cols = columns(raw)?;
         self.conn
             .execute(
@@ -659,6 +679,16 @@ const TASK_COLS: &str = "tasks.id, tasks.uid, tasks.list_id, tasks.href, tasks.e
     tasks.base_ics, tasks.summary, tasks.status, tasks.completed, tasks.parent_uid, tasks.sort_order,
     tasks.created, tasks.last_modified, tasks.due, tasks.dirty, tasks.tombstone";
 
+struct NewTask<'a> {
+    list_id: i64,
+    href: Option<&'a str>,
+    etag: Option<&'a str>,
+    raw: &'a str,
+    base: Option<&'a str>,
+    dirty: bool,
+    tombstone: bool,
+}
+
 struct Columns {
     uid: String,
     summary: String,
@@ -769,12 +799,20 @@ mod tests {
         for table in ["accounts", "lists", "tasks"] {
             let names = column_names(&store, table);
             assert!(
-                names.iter().all(|name| !name.to_lowercase().contains("password")),
+                names
+                    .iter()
+                    .all(|name| !name.to_lowercase().contains("password")),
                 "{table}: {names:?}"
             );
         }
         let accounts = column_names(&store, "accounts");
-        for expected in ["kind", "goa_account_id", "server_url", "username", "caldav_home"] {
+        for expected in [
+            "kind",
+            "goa_account_id",
+            "server_url",
+            "username",
+            "caldav_home",
+        ] {
             assert!(accounts.iter().any(|name| name == expected), "{accounts:?}");
         }
         let tasks = column_names(&store, "tasks");
@@ -838,12 +876,12 @@ mod tests {
         let lists = store.lists().unwrap();
         let remote = lists.iter().find(|list| list.href.is_some()).unwrap();
         assert_eq!(remote.display_name, "Work");
-        let task = store
-            .create_task(remote.id, "Ship", None, Some(0))
-            .unwrap();
+        let task = store.create_task(remote.id, "Ship", None, Some(0)).unwrap();
         assert!(task.dirty);
         assert!(!task.tombstone);
-        store.mark_synced(task.id, "/cal/work/ship.ics", "\"etag-1\"").unwrap();
+        store
+            .mark_synced(task.id, "/cal/work/ship.ics", "\"etag-1\"")
+            .unwrap();
         let synced = store.task(task.id).unwrap();
         assert!(!synced.dirty);
         assert_eq!(synced.base_ics.as_deref(), Some(synced.raw_ics.as_str()));
@@ -861,12 +899,26 @@ mod tests {
         let doomed = store.task(task.id).unwrap();
         assert!(doomed.tombstone && doomed.dirty);
         assert!(store.tasks(remote.id).unwrap().is_empty());
-        assert_eq!(store.tasks_including_tombstones(remote.id).unwrap().len(), 1);
+        assert_eq!(
+            store.tasks_including_tombstones(remote.id).unwrap().len(),
+            1
+        );
         store.remove_task(task.id).unwrap();
-        assert!(store.tasks_including_tombstones(remote.id).unwrap().is_empty());
+        assert!(
+            store
+                .tasks_including_tombstones(remote.id)
+                .unwrap()
+                .is_empty()
+        );
 
         store.delete_list(remote.id).unwrap();
-        assert!(store.lists().unwrap().iter().all(|list| list.id != remote.id));
+        assert!(
+            store
+                .lists()
+                .unwrap()
+                .iter()
+                .all(|list| list.id != remote.id)
+        );
         let hidden = store
             .lists_including_deleted()
             .unwrap()
@@ -888,7 +940,13 @@ mod tests {
             .unwrap();
         assert!(still.deleted);
         assert_eq!(still.display_name, "Work renamed");
-        assert!(store.lists().unwrap().iter().all(|list| list.id != remote.id));
+        assert!(
+            store
+                .lists()
+                .unwrap()
+                .iter()
+                .all(|list| list.id != remote.id)
+        );
     }
 
     #[test]

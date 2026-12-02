@@ -7,6 +7,7 @@ use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use libdav::PropertyName;
 use libdav::caldav::{
     CalDavClient, CalendarComponent, CreateCalendar, FindCalendarHomeSet, FindCalendars,
     GetCalendarResources, GetSupportedComponents,
@@ -16,7 +17,6 @@ use libdav::dav::{
     WebDavError, mime_types,
 };
 use libdav::names;
-use libdav::PropertyName;
 use tower_http::auth::AddAuthorization;
 
 use super::plan::sync_token_rejected;
@@ -77,7 +77,11 @@ pub struct Session {
 }
 
 impl Session {
-    pub async fn connect(server_url: &str, username: &str, password: &str) -> Result<Self, DavFailure> {
+    pub async fn connect(
+        server_url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Self, DavFailure> {
         let base = server_base(server_url).map_err(|message| DavFailure {
             message,
             status: None,
@@ -131,12 +135,17 @@ impl Session {
             .map_err(|err| self.classify(false, err))?;
         let mut calendars = Vec::new();
         for calendar in found.calendars {
-            let components = self
+            // One calendar that does not answer supported-calendar-component-set
+            // must not abort discovery of the others.
+            let components = match self
                 .client
                 .request(GetSupportedComponents::new(&calendar.href))
                 .await
-                .map_err(|err| self.classify(false, err))?;
-            if !supports_vtodo(&components.components) {
+            {
+                Ok(components) => components.components,
+                Err(_) => continue,
+            };
+            if !supports_vtodo(&components) {
                 continue;
             }
             let name = calendar_prop(&calendar.properties, "displayname")
@@ -158,10 +167,7 @@ impl Session {
     ) -> Result<(Option<String>, Option<String>), DavFailure> {
         let token = self.property(href, &names::SYNC_TOKEN).await?;
         let ctag_name = PropertyName::new(names::CALENDAR_SERVER, "getctag");
-        let ctag = match self.property(href, &ctag_name).await {
-            Ok(value) => value,
-            Err(_) => None,
-        };
+        let ctag: Option<String> = self.property(href, &ctag_name).await.unwrap_or_default();
         Ok((token, ctag))
     }
 
@@ -232,15 +238,18 @@ impl Session {
     pub async fn put_new(&self, href: &str, body: &str) -> Result<String, DavFailure> {
         let response = self
             .client
-            .request(
-                PutResource::new(href).create(body.to_string(), mime_types::CALENDAR),
-            )
+            .request(PutResource::new(href).create(body.to_string(), mime_types::CALENDAR))
             .await
             .map_err(|err| self.classify(true, err))?;
         self.etag_after_put(href, response.etag).await
     }
 
-    pub async fn put_update(&self, href: &str, body: &str, etag: &str) -> Result<String, DavFailure> {
+    pub async fn put_update(
+        &self,
+        href: &str,
+        body: &str,
+        etag: &str,
+    ) -> Result<String, DavFailure> {
         let response = self
             .client
             .request(PutResource::new(href).update(
@@ -410,11 +419,17 @@ fn matches_precondition(failure: &DavFailure) -> bool {
 }
 
 fn supports_vtodo(components: &[CalendarComponent]) -> bool {
-    components.is_empty() || components.iter().any(|component| component == &CalendarComponent::VTodo)
+    components.is_empty()
+        || components
+            .iter()
+            .any(|component| component == &CalendarComponent::VTodo)
 }
 
 fn calendar_prop<'a>(
-    properties: &'a [(&'static libdav::PropertyName<'static, 'static>, Option<String>)],
+    properties: &'a [(
+        &'static libdav::PropertyName<'static, 'static>,
+        Option<String>,
+    )],
     name: &str,
 ) -> Option<&'a str> {
     properties
@@ -510,10 +525,7 @@ mod tests {
             resource_href("/remote.php/dav/calendars/ada/tasks/", "abc@tikk"),
             "/remote.php/dav/calendars/ada/tasks/abc@tikk.ics"
         );
-        assert_eq!(
-            resource_href("/tasks", "a b"),
-            "/tasks/a_b.ics"
-        );
+        assert_eq!(resource_href("/tasks", "a b"), "/tasks/a_b.ics");
     }
 
     #[test]

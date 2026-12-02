@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 
+use zbus::Connection;
 use zbus::proxy;
 use zbus::zvariant::OwnedValue;
-use zbus::Connection;
 
 #[derive(Debug, Clone)]
 pub struct GoaAccount {

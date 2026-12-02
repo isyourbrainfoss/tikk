@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 
 use adw::prelude::*;
 use gtk::glib;
-use gtk::prelude::*;
 
 use crate::model::{self, FlatTask};
 use crate::scroll_anchor::{self, Anchor};
@@ -62,7 +61,11 @@ pub struct ListPage {
 }
 
 impl ListPage {
-    pub fn new(store: Arc<Mutex<Store>>, overlay: &adw::ToastOverlay, on_edit: Rc<dyn Fn()>) -> Self {
+    pub fn new(
+        store: Arc<Mutex<Store>>,
+        overlay: &adw::ToastOverlay,
+        on_edit: Rc<dyn Fn()>,
+    ) -> Self {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let open_list = gtk::ListBox::new();
         open_list.set_selection_mode(gtk::SelectionMode::None);
@@ -108,7 +111,8 @@ impl ListPage {
             })),
         };
         let created = page.clone();
-        page.quick_top.connect_activate(move |entry| created.add_from(entry));
+        page.quick_top
+            .connect_activate(move |entry| created.add_from(entry));
         let created = page.clone();
         page.quick_bottom
             .connect_activate(move |entry| created.add_from(entry));
@@ -141,7 +145,8 @@ impl ListPage {
     pub fn testing_first_visible(&self) -> Option<i64> {
         let adj = self.scrolled.vadjustment();
         let geoms = self.geoms();
-        scroll_anchor::capture(&geoms, adj.value(), adj.upper(), adj.page_size(), &[]).map(|anchor| anchor.row_id)
+        scroll_anchor::capture(&geoms, adj.value(), adj.upper(), adj.page_size(), &[])
+            .map(|anchor| anchor.row_id)
     }
 
     pub fn testing_check(&self, id: i64) {
@@ -176,7 +181,9 @@ impl ListPage {
         let Some(order) = order else {
             return;
         };
-        let added = with_store(&store, |db| db.create_task(list_id, &text, None, Some(order)));
+        let added = with_store(&store, |db| {
+            db.create_task(list_id, &text, None, Some(order))
+        });
         if added.is_err() {
             return;
         }
@@ -194,12 +201,16 @@ impl ListPage {
         }
         let undo = Rc::new(Cell::new(false));
         let generation = self.bump();
-        self.state.borrow_mut().provisional = Some(Provisional {
-            generation,
-            kind: PendingKind::Complete { ids: ids.clone() },
-            undo: undo.clone(),
+        let page = self.clone();
+        // The row stays in place, but the list is rebuilt, so restore the scroll.
+        self.preserve(&[], || {
+            page.state.borrow_mut().provisional = Some(Provisional {
+                generation,
+                kind: PendingKind::Complete { ids: ids.clone() },
+                undo: undo.clone(),
+            });
+            page.rebuild();
         });
-        self.rebuild();
         self.toast("Completed", "Undo", undo, generation);
     }
 
@@ -244,7 +255,12 @@ impl ListPage {
     }
 
     fn finish_pending(&self, undo: bool) {
-        let generation = self.state.borrow().provisional.as_ref().map(|pending| pending.generation);
+        let generation = self
+            .state
+            .borrow()
+            .provisional
+            .as_ref()
+            .map(|pending| pending.generation);
         if let Some(generation) = generation {
             self.finish_generation(generation, undo);
         }
@@ -346,9 +362,20 @@ impl ListPage {
         let collapsed = state.collapsed.clone();
         drop(state);
 
-        let visible: Vec<&Task> = tasks.iter().filter(|task| !hidden.contains(&task.id)).collect();
-        let open_flat: Vec<FlatTask> = visible.iter().filter(|task| !task.completed).map(|task| flat(task)).collect();
-        let done_flat: Vec<FlatTask> = visible.iter().filter(|task| task.completed).map(|task| flat(task)).collect();
+        let visible: Vec<&Task> = tasks
+            .iter()
+            .filter(|task| !hidden.contains(&task.id))
+            .collect();
+        let open_flat: Vec<FlatTask> = visible
+            .iter()
+            .filter(|task| !task.completed)
+            .map(|task| flat(task))
+            .collect();
+        let done_flat: Vec<FlatTask> = visible
+            .iter()
+            .filter(|task| task.completed)
+            .map(|task| flat(task))
+            .collect();
         let open_nodes = model::build_tree(&open_flat);
         let done_nodes = model::build_tree(&done_flat);
         let by_id: HashMap<i64, &Task> = tasks.iter().map(|task| (task.id, task)).collect();
@@ -523,17 +550,28 @@ impl ListPage {
         let geoms = self.geoms();
         let anchor = scroll_anchor::capture(&geoms, value, upper, page, skip);
         mutate();
-        self.spacer.set_height_request(upper.ceil() as i32);
+        // Hold the previous scroll range until the new layout is measured.
+        // The request is subtracted back out after the frame, so the spacer
+        // does not have to be read from the allocation.
+        let hold = upper.ceil();
+        self.spacer.set_height_request(hold as i32);
         let page_ref = self.clone();
-        glib::idle_add_local_once(move || {
-            page_ref.restore(anchor, upper, value);
+        let tries = Rc::new(Cell::new(0u8));
+        self.scrolled.add_tick_callback(move |_, _| {
+            let attempt = tries.get();
+            tries.set(attempt.saturating_add(1));
+            let upper_now = page_ref.scrolled.vadjustment().upper();
+            if hold > 0.0 && upper_now + 1.0 < hold && attempt < 8 {
+                return glib::ControlFlow::Continue;
+            }
+            page_ref.restore(anchor, upper, value, hold);
+            glib::ControlFlow::Break
         });
     }
 
-    fn restore(&self, anchor: Option<Anchor>, saved_upper: f64, previous: f64) {
+    fn restore(&self, anchor: Option<Anchor>, saved_upper: f64, previous: f64, hold: f64) {
         let adj = self.scrolled.vadjustment();
-        let spacer_h = f64::from(self.spacer.allocation().height());
-        let natural = (adj.upper() - spacer_h).max(0.0);
+        let natural = (adj.upper() - hold).max(0.0);
         let wanted = scroll_anchor::spacer_height(natural, saved_upper);
         self.spacer.set_height_request(wanted.ceil() as i32);
         let upper = natural + wanted;
@@ -630,8 +668,13 @@ fn with_store<T>(store: &Mutex<Store>, body: impl FnOnce(&Store) -> T) -> T {
 pub fn run_scroll_self_test() -> Result<(), String> {
     adw::init().map_err(|err| err.to_string())?;
     super::load_css();
-    let store = Arc::new(Mutex::new(Store::open_memory().map_err(|err| err.to_string())?));
-    let list_id = with_store(&store, |db| db.create_list("Scroll", None).map_err(|err| err.to_string()))?;
+    let store = Arc::new(Mutex::new(
+        Store::open_memory().map_err(|err| err.to_string())?,
+    ));
+    let list_id = with_store(&store, |db| {
+        db.create_list("Scroll", None)
+            .map_err(|err| err.to_string())
+    })?;
     let mut ids = Vec::new();
     for index in 0..40 {
         let task = with_store(&store, |db| {
@@ -682,7 +725,9 @@ pub fn run_scroll_self_test() -> Result<(), String> {
         .testing_first_visible()
         .ok_or_else(|| "anchor row disappeared".to_string())?;
     if still != anchor {
-        return Err(format!("first visible row changed from {anchor} to {still}"));
+        return Err(format!(
+            "first visible row changed from {anchor} to {still}"
+        ));
     }
     if (after - before).abs() > 1.0 {
         return Err(format!(

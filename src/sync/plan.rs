@@ -122,15 +122,15 @@ mod tests {
         assert_eq!(plan_push(true, false, false), Some(PushAction::Create));
         assert_eq!(plan_push(true, false, true), Some(PushAction::Update));
         assert_eq!(plan_push(true, true, true), Some(PushAction::Delete));
-        assert_eq!(plan_push(true, true, false), Some(PushAction::DropNeverSynced));
+        assert_eq!(
+            plan_push(true, true, false),
+            Some(PushAction::DropNeverSynced)
+        );
     }
 
     #[test]
     fn remote_apply_matrix() {
-        assert_eq!(
-            plan_remote(false, false, true, true),
-            RemoteAction::Upsert
-        );
+        assert_eq!(plan_remote(false, false, true, true), RemoteAction::Upsert);
         assert_eq!(
             plan_remote(false, false, false, false),
             RemoteAction::DeleteLocal

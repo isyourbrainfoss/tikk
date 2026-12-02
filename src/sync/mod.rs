@@ -6,7 +6,7 @@ mod engine;
 mod plan;
 
 pub use caldav::server_base;
-pub use engine::{sync_account, Command, Event, Handle};
+pub use engine::{Command, Event, Handle, sync_account};
 pub use plan::{
-    after_412, plan_push, plan_remote, sync_token_rejected, Conflict412, PushAction, RemoteAction,
+    Conflict412, PushAction, RemoteAction, after_412, plan_push, plan_remote, sync_token_rejected,
 };

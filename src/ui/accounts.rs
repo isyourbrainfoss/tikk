@@ -6,7 +6,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use adw::prelude::*;
-use gtk::prelude::*;
 
 use crate::accounts::{self, GoaList};
 use crate::store::{AccountKind, Store};
@@ -43,7 +42,8 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
                 row.set_title(&account.identity);
                 row.set_subtitle(&account.uri);
                 let already = existing.iter().any(|saved| {
-                    saved.kind == AccountKind::Goa && saved.goa_account_id.as_deref() == Some(account.path.as_str())
+                    saved.kind == AccountKind::Goa
+                        && saved.goa_account_id.as_deref() == Some(account.path.as_str())
                 });
                 if already {
                     row.set_subtitle("Already added");
@@ -117,11 +117,17 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
         let user_text = username.text().trim().to_string();
         let password_text = password.text().to_string();
         if server_text.is_empty() || user_text.is_empty() || password_text.is_empty() {
-            complain(&parent_window, "Server, username, and app password are required.");
+            complain(
+                &parent_window,
+                "Server, username, and app password are required.",
+            );
             return;
         }
         let Ok(base) = server_base(&server_text) else {
-            complain(&parent_window, "The server URL needs http or https and a host.");
+            complain(
+                &parent_window,
+                "The server URL needs http or https and a host.",
+            );
             return;
         };
         let created = with_store(&store_add, |db| {
@@ -163,10 +169,7 @@ pub fn present(parent: &gtk::Widget, store: Arc<Mutex<Store>>, on_change: Rc<dyn
     }
     for account in saved {
         let row = adw::ActionRow::new();
-        let title = account
-            .username
-            .clone()
-            .unwrap_or_else(|| "Account".into());
+        let title = account.username.clone().unwrap_or_else(|| "Account".into());
         row.set_title(&title);
         row.set_subtitle(match account.kind {
             AccountKind::Goa => "GNOME Online Accounts",

@@ -136,10 +136,7 @@ pub fn parse_stamp(value: &str) -> Option<i64> {
 /// This does not allocate a rewritten calendar.
 pub fn parse_vtodos(raw: &str) -> Result<Vec<TodoFields>, IcsError> {
     let tree = parse_tree(raw)?;
-    Ok(top_vtodos(&tree)
-        .into_iter()
-        .map(fields_of)
-        .collect())
+    Ok(top_vtodos(&tree).into_iter().map(fields_of).collect())
 }
 
 pub fn first_todo(raw: &str) -> Result<TodoFields, IcsError> {
@@ -359,7 +356,12 @@ fn bump(raw: &str, now: &str) -> Result<String, IcsError> {
     set_named(&patched, "SEQUENCE", &[], &next.to_string())
 }
 
-fn set_named(raw: &str, name: &str, params: &[(&str, &str)], value: &str) -> Result<String, IcsError> {
+fn set_named(
+    raw: &str,
+    name: &str,
+    params: &[(&str, &str)],
+    value: &str,
+) -> Result<String, IcsError> {
     let name = name.to_ascii_uppercase();
     let line = format_line(&name, params, value, newline(raw));
     patch_matching(raw, |prop| prop.name == name, Some(line))
@@ -470,8 +472,13 @@ fn apply_edits(raw: &str, mut edits: Vec<Edit>) -> String {
 }
 
 fn calendar_preamble(raw: &str, tree: &[Comp], nl: &str) -> String {
-    let Some(calendar) = tree.iter().find(|comp| comp.name.eq_ignore_ascii_case("VCALENDAR")) else {
-        return format!("BEGIN:VCALENDAR{nl}VERSION:2.0{nl}PRODID:-//Isyour Brainfoss//Tikk//EN{nl}");
+    let Some(calendar) = tree
+        .iter()
+        .find(|comp| comp.name.eq_ignore_ascii_case("VCALENDAR"))
+    else {
+        return format!(
+            "BEGIN:VCALENDAR{nl}VERSION:2.0{nl}PRODID:-//Isyour Brainfoss//Tikk//EN{nl}"
+        );
     };
     let mut preamble = format!("BEGIN:VCALENDAR{nl}");
     for prop in &calendar.props {
@@ -548,9 +555,7 @@ fn parse_comp(lines: &[Line], index: &mut usize) -> Result<Comp, IcsError> {
         let upper = line.text.to_ascii_uppercase();
         if let Some(end_name) = upper.strip_prefix("END:") {
             if !end_name.trim().eq_ignore_ascii_case(&name) {
-                return Err(IcsError::new(format!(
-                    "END:{end_name} closes {name}"
-                )));
+                return Err(IcsError::new(format!("END:{end_name} closes {name}")));
             }
             let comp = Comp {
                 name,
@@ -681,7 +686,10 @@ mod tests {
         assert_eq!(parse_stamp("20010101T000000Z"), Some(978_307_200));
         assert_eq!(stamp_from_unix(978_307_200), "20010101T000000Z");
         assert_eq!(parse_stamp(NOW).map(stamp_from_unix).as_deref(), Some(NOW));
-        assert_eq!(parse_stamp("20240201"), Some(parse_stamp("20240201T000000Z").unwrap()));
+        assert_eq!(
+            parse_stamp("20240201"),
+            Some(parse_stamp("20240201T000000Z").unwrap())
+        );
     }
 
     #[test]
@@ -704,10 +712,16 @@ mod tests {
     fn apple_alarm_related_to_is_not_a_parent() {
         let raw = fixture("apple-reminders.ics");
         let todos = parse_vtodos(&raw).unwrap();
-        let parent = todos.iter().find(|todo| todo.uid == "parent-uid@apple").unwrap();
+        let parent = todos
+            .iter()
+            .find(|todo| todo.uid == "parent-uid@apple")
+            .unwrap();
         assert_eq!(parent.parent_uid, None);
         assert_eq!(parent.summary, "Call dentist");
-        let child = todos.iter().find(|todo| todo.uid == "child-uid@apple").unwrap();
+        let child = todos
+            .iter()
+            .find(|todo| todo.uid == "child-uid@apple")
+            .unwrap();
         assert_eq!(child.parent_uid.as_deref(), Some("parent-uid@apple"));
         assert!(raw.contains("RELATED-TO:not-a-parent@apple"));
     }
@@ -821,7 +835,10 @@ mod tests {
         let edited = set_parent(raw, Some("p@tikk"), NOW).unwrap();
         assert!(edited.contains("RELATED-TO;RELTYPE=CHILD:kid@tikk"));
         assert!(edited.contains("RELATED-TO:p@tikk"));
-        assert_eq!(first_todo(&edited).unwrap().parent_uid.as_deref(), Some("p@tikk"));
+        assert_eq!(
+            first_todo(&edited).unwrap().parent_uid.as_deref(),
+            Some("p@tikk")
+        );
         let cleared = set_parent(&edited, None, NOW).unwrap();
         assert!(cleared.contains("RELATED-TO;RELTYPE=CHILD:kid@tikk"));
         assert_eq!(first_todo(&cleared).unwrap().parent_uid, None);
@@ -840,7 +857,10 @@ mod tests {
         let renamed = set_summary(&raw, "Rye", "20261202T160000Z").unwrap();
         assert!(renamed.contains("SUMMARY:Rye"));
         assert!(renamed.contains("PRODID:-//Isyour Brainfoss//Tikk//EN"));
-        assert_eq!(first_todo(&renamed).unwrap().raw_created.as_deref(), Some(NOW));
+        assert_eq!(
+            first_todo(&renamed).unwrap().raw_created.as_deref(),
+            Some(NOW)
+        );
     }
 
     #[test]
@@ -848,7 +868,11 @@ mod tests {
         let raw = fixture("apple-reminders.ics");
         let split = tasks_from_resource(&raw).unwrap();
         assert!(split.len() >= 2);
-        assert!(split.iter().any(|item| item.contains("UID:child-uid@apple")));
+        assert!(
+            split
+                .iter()
+                .any(|item| item.contains("UID:child-uid@apple"))
+        );
         assert!(split.iter().any(|item| item.contains("BEGIN:VALARM")));
         let single = fixture("nextcloud-tasks.ics");
         let kept = tasks_from_resource(&single).unwrap();
@@ -860,7 +884,10 @@ mod tests {
         let raw = fixture("nextcloud-tasks.ics");
         let before = raw.clone();
         let fields = first_todo(&before).unwrap();
-        assert_eq!(fields.raw_last_modified.as_deref(), Some("20240115T100000Z"));
+        assert_eq!(
+            fields.raw_last_modified.as_deref(),
+            Some("20240115T100000Z")
+        );
         assert_eq!(fields.raw_dtstamp.as_deref(), Some("20240115T100000Z"));
         assert_eq!(fields.raw_created.as_deref(), Some("20240115T100000Z"));
         assert_eq!(before, raw);

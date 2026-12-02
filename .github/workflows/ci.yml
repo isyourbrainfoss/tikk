@@ -1,0 +1,166 @@
+name: Rust and Flatpak
+on:
+  push:
+    branches: [main]
+    # A v* tag builds both arches and publishes them to the shared signed Flatpak repo.
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb \
+            libssl-dev pkg-config appstream desktop-file-utils
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Validate metainfo and desktop file
+        run: |
+          appstreamcli validate --no-net data/io.github.isyourbrainfoss.Tikk.metainfo.xml.in
+          # The source file has no @vars@. desktop-file-validate requires a .desktop name.
+          desk=$(mktemp -d)
+          cp data/io.github.isyourbrainfoss.Tikk.desktop.in "$desk/io.github.isyourbrainfoss.Tikk.desktop"
+          desktop-file-validate "$desk/io.github.isyourbrainfoss.Tikk.desktop"
+      - name: Debug binary for screenshots and the scroll test
+        run: cargo build --locked
+      - name: Adaptive UI screenshots
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" build-aux/screenshots.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: ignore
+      - name: Scroll position stays put
+        run: xvfb-run -a -s "-screen 0 1280x800x24" env GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none TIKK_SCROLL_TEST=1 target/debug/tikk
+
+  flatpak:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
+      - name: Build offline in the sandbox
+        run: flatpak-builder --user --force-clean --default-branch=stable --repo=flatpak-repo flatpak-build build-aux/flatpak/io.github.isyourbrainfoss.Tikk.json
+      - name: Create bundle
+        run: |
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            flatpak-repo io.github.isyourbrainfoss.Tikk-${{ matrix.arch }}.flatpak \
+            io.github.isyourbrainfoss.Tikk stable
+          sha256sum io.github.isyourbrainfoss.Tikk-${{ matrix.arch }}.flatpak \
+            > io.github.isyourbrainfoss.Tikk-${{ matrix.arch }}.flatpak.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tikk-${{ matrix.arch }}
+          path: io.github.isyourbrainfoss.Tikk-${{ matrix.arch }}.flatpak*
+
+  # Optional. A Nextcloud container, then the ignored CalDAV round trip.
+  # Dummy credentials exist only inside this job.
+  nextcloud:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      nextcloud:
+        image: nextcloud:31-apache
+        env:
+          NEXTCLOUD_ADMIN_USER: tikk
+          NEXTCLOUD_ADMIN_PASSWORD: tikk
+          SQLITE_DATABASE: nextcloud
+          NEXTCLOUD_TRUSTED_DOMAINS: 127.0.0.1 localhost
+          OVERWRITEPROTOCOL: http
+        ports:
+          - 8080:80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config curl
+      - name: Wait until CalDAV answers
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/status.php | grep -q '"installed":true'; then
+              code=$(curl -s -o /dev/null -w '%{http_code}' -u tikk:tikk -X PROPFIND http://127.0.0.1:8080/remote.php/dav/ -H 'Depth: 0')
+              echo "propfind $code"
+              if [ "$code" = "207" ] || [ "$code" = "200" ]; then
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "nextcloud did not become ready" >&2
+          curl -sS http://127.0.0.1:8080/status.php || true
+          exit 1
+      - name: CalDAV round trip
+        env:
+          TIKK_IT_URL: http://127.0.0.1:8080/remote.php/dav
+          TIKK_IT_USER: tikk
+          TIKK_IT_PASSWORD: tikk
+        run: cargo test --locked --no-default-features -- --ignored --nocapture
+
+  # On a v* tag: attach both bundles to the GitHub Release and tell isyourbrainfoss/flatpak,
+  # which imports, signs and serves them at https://isyourbrainfoss.github.io/flatpak/.
+  # No signing key lives in this repo.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, flatpak]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tikk-*
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha256sum -c ./*.sha256
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./*.flatpak ./*.sha256 -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" ./*.flatpak ./*.sha256 -R "$GITHUB_REPOSITORY" \
+              --title "Tikk $TAG" --generate-notes
+          fi
+      - name: Notify isyourbrainfoss/flatpak
+        env:
+          DISPATCH_TOKEN: ${{ secrets.FLATPAK_DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "::notice::FLATPAK_DISPATCH_TOKEN not set; the shared repo picks this release up on its weekly or a manual run."
+            exit 0
+          fi
+          GH_TOKEN="$DISPATCH_TOKEN" gh api repos/isyourbrainfoss/flatpak/dispatches \
+            -f event_type=app-updated \
+            -F 'client_payload[app]=io.github.isyourbrainfoss.Tikk' \
+            -F "client_payload[tag]=$TAG"

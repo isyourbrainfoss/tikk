@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.isyourbrainfoss.Tikk</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Tikk</name>
+  <summary>Tasks and shopping lists that sync with Nextcloud</summary>
+  <developer id="io.github.isyourbrainfoss">
+    <name>Isyour Brainfoss</name>
+  </developer>
+  <description>
+    <p>
+      An adaptive GTK task and shopping-list app for phones running Phosh and for the desktop.
+      Lists stay on the device when the network is down, and sync both ways with a Nextcloud Tasks calendar.
+    </p>
+    <ul>
+      <li>Several lists, with nested subtasks</li>
+      <li>Quick add that keeps the cursor for the next item</li>
+      <li>Check an item off and undo it. It stays put until the undo toast goes away</li>
+      <li>Nextcloud over CalDAV, including an account from GNOME Online Accounts</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.isyourbrainfoss.Tikk.desktop</launchable>
+  <url type="homepage">https://github.com/isyourbrainfoss/tikk</url>
+  <url type="bugtracker">https://github.com/isyourbrainfoss/tikk/issues</url>
+  <url type="vcs-browser">https://github.com/isyourbrainfoss/tikk</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <branding>
+    <color type="primary" scheme_preference="light">#d7ecdf</color>
+    <color type="primary" scheme_preference="dark">#2f6f4e</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A shopping list with nested items on a phone</caption>
+      <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/phone-360x720-handleliste-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A work list with subtasks</caption>
+      <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/phone-360x720-work-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Lists side by side on the desktop</caption>
+      <image>https://raw.githubusercontent.com/isyourbrainfoss/tikk/main/screenshots/desktop-1280x800-handleliste-light.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2026-12-02">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+  <custom>
+    <value key="Purism::form_factor">mobile</value>
+  </custom>
+</component>

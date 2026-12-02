@@ -13,7 +13,7 @@ use crate::merge;
 use crate::store::{List, Store, Task};
 
 use super::caldav::{self, CollectionDelta, FetchedBody, RemoteChange, Session};
-use super::plan::{after_412, plan_push, plan_remote, Conflict412, PushAction, RemoteAction};
+use super::plan::{Conflict412, PushAction, RemoteAction, after_412, plan_push, plan_remote};
 
 const RETRIES_AFTER_CONFLICT: u32 = 1;
 
@@ -219,9 +219,7 @@ fn apply_absent(store: &Mutex<Store>, tasks: Vec<Task>) -> Result<(), String> {
                 db.remove_task(task.id).map_err(|err| err.to_string())?;
             }
             RemoteAction::Recreate | RemoteAction::KeepLocal | RemoteAction::DeleteOnServer => {}
-            RemoteAction::Upsert
-            | RemoteAction::Merge
-            | RemoteAction::AdoptRemote => {}
+            RemoteAction::Upsert | RemoteAction::Merge | RemoteAction::AdoptRemote => {}
         }
     }
     Ok(())
@@ -283,7 +281,9 @@ async fn push_dirty(
 }
 
 async fn push_task(session: &Session, store: &Mutex<Store>, task: &Task) -> Result<(), String> {
-    let list = lock(store).list(task.list_id).map_err(|err| err.to_string())?;
+    let list = lock(store)
+        .list(task.list_id)
+        .map_err(|err| err.to_string())?;
     let collection = list
         .href
         .clone()
@@ -439,12 +439,11 @@ fn adopt(store: &Mutex<Store>, list_id: i64, remote: &FetchedBody) -> Result<(),
 
 fn remote_piece_for(raw: &str, uid: &str) -> Option<String> {
     let pieces = ics::tasks_from_resource(raw).ok()?;
-    for piece in pieces {
-        if ics::first_todo(&piece).ok().is_some_and(|fields| fields.uid == uid) {
-            return Some(piece);
-        }
-    }
-    None
+    pieces.into_iter().find(|piece| {
+        ics::first_todo(piece)
+            .ok()
+            .is_some_and(|fields| fields.uid == uid)
+    })
 }
 
 fn fresh_raw(store: &Mutex<Store>, id: i64) -> Result<String, String> {
@@ -600,18 +599,10 @@ mod tests {
         let store = Mutex::new(Store::open_memory().unwrap());
         let account = {
             let db = lock(&store);
-            db.create_account(
-                AccountKind::Manual,
-                None,
-                Some(&url),
-                Some(&username),
-                None,
-            )
-            .unwrap()
+            db.create_account(AccountKind::Manual, None, Some(&url), Some(&username), None)
+                .unwrap()
         };
-        let list_id = lock(&store)
-            .create_list("Tikk IT", Some(account))
-            .unwrap();
+        let list_id = lock(&store).create_list("Tikk IT", Some(account)).unwrap();
         let parent = lock(&store)
             .create_task(list_id, "Parent", None, Some(0))
             .unwrap();
@@ -658,9 +649,10 @@ mod tests {
         assert_eq!(parent.summary, "Parent remote");
         assert!(!parent.dirty);
 
-        lock(&store)
-            .set_summary(parent.id, "Parent local")
-            .unwrap();
+        lock(&store).set_summary(parent.id, "Parent local").unwrap();
+        // LAST-MODIFIED is whole seconds. An equal stamp keeps the local
+        // edit, so the server edit has to fall on a later second.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         let remote = session
             .fetch_one(&collection, &href)
             .await

@@ -1,0 +1,49 @@
+{
+  "app-id": "io.github.isyourbrainfoss.Tikk",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "tikk",
+  "finish-args": [
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--share=ipc",
+    "--share=network",
+    "--device=dri",
+    "--talk-name=org.gnome.OnlineAccounts"
+  ],
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {
+      "CARGO_HOME": "/run/build/tikk/cargo",
+      "CARGO_NET_OFFLINE": "true",
+      "CARGO_BUILD_JOBS": "2"
+    }
+  },
+  "modules": [
+    {
+      "name": "tikk",
+      "buildsystem": "meson",
+      "sources": [
+        {
+          "type": "dir",
+          "path": "../..",
+          "skip": [
+            ".git",
+            "target",
+            "_build",
+            "tools",
+            ".flatpak-builder",
+            "flatpak-build",
+            "flatpak-repo",
+            "screenshots"
+          ]
+        },
+        "cargo-sources.json"
+      ]
+    }
+  ]
+}
