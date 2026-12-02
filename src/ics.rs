@@ -202,7 +202,49 @@ pub fn set_due_date(raw: &str, yyyymmdd: &str, now: &str) -> Result<String, IcsE
     bump(&patched, now)
 }
 
+/// What completing a task did. A simple repeat moves the dates and stays open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    pub raw: String,
+    pub advanced: bool,
+    pub unsupported_repeat: bool,
+    pub next_label: Option<String>,
+}
+
 pub fn complete(raw: &str, now: &str) -> Result<String, IcsError> {
+    Ok(finish(raw, now)?.raw)
+}
+
+/// Close the task, or move a supported repeat to its next occurrence.
+///
+/// Supported rules are `FREQ=DAILY`, `WEEKLY`, `MONTHLY`, and `YEARLY`, with
+/// `INTERVAL`, `UNTIL`, `COUNT`, and `BYDAY` (weekday names only, no ordinals).
+/// `WKST` must be absent or `MO`. Anything else is completed once and flagged
+/// `unsupported_repeat`, so the row can say the repeat was not moved.
+pub fn finish(raw: &str, now: &str) -> Result<Completion, IcsError> {
+    match advance_recurrence(raw, now)? {
+        Advance::Moved { raw, label } => Ok(Completion {
+            raw,
+            advanced: true,
+            unsupported_repeat: false,
+            next_label: Some(label),
+        }),
+        Advance::None | Advance::Ended => Ok(Completion {
+            raw: close_task(raw, now)?,
+            advanced: false,
+            unsupported_repeat: false,
+            next_label: None,
+        }),
+        Advance::Unsupported => Ok(Completion {
+            raw: close_task(raw, now)?,
+            advanced: false,
+            unsupported_repeat: true,
+            next_label: None,
+        }),
+    }
+}
+
+fn close_task(raw: &str, now: &str) -> Result<String, IcsError> {
     let patched = set_named(raw, "STATUS", &[], "COMPLETED")?;
     let patched = set_named(&patched, "COMPLETED", &[], now)?;
     let patched = set_named(&patched, "PERCENT-COMPLETE", &[], "100")?;
@@ -734,6 +776,329 @@ fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
+enum Advance {
+    None,
+    Moved { raw: String, label: String },
+    Ended,
+    Unsupported,
+}
+
+#[derive(Clone, Copy)]
+enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+struct Rule {
+    freq: Freq,
+    interval: i32,
+    byday: Vec<u8>,
+    until: Option<Ymd>,
+    count: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Ymd {
+    y: i32,
+    m: i32,
+    d: i32,
+}
+
+impl Ymd {
+    fn parse(value: &str) -> Option<Self> {
+        if value.len() < 8 {
+            return None;
+        }
+        let y: i32 = value.get(0..4)?.parse().ok()?;
+        let m: i32 = value.get(4..6)?.parse().ok()?;
+        let d: i32 = value.get(6..8)?.parse().ok()?;
+        if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+            return None;
+        }
+        Some(Self { y, m, d })
+    }
+
+    fn text(self) -> String {
+        format!("{:04}{:02}{:02}", self.y, self.m, self.d)
+    }
+
+    fn ordinal(self) -> i64 {
+        days_from_civil(self.y, self.m, self.d)
+    }
+
+    fn from_ordinal(ordinal: i64) -> Self {
+        let (y, m, d) = civil_from_days(ordinal);
+        Self { y, m, d }
+    }
+
+    fn add_days(self, days: i64) -> Self {
+        Self::from_ordinal(self.ordinal() + days)
+    }
+
+    fn add_months(self, months: i32) -> Self {
+        let total = (self.m - 1) + months;
+        let y = self.y + total.div_euclid(12);
+        let m = total.rem_euclid(12) + 1;
+        let d = self.d.min(days_in_month(y, m));
+        Self { y, m, d }
+    }
+
+    /// Monday is 0. 1970-01-01 was a Thursday.
+    fn weekday(self) -> u8 {
+        (self.ordinal() + 3).rem_euclid(7) as u8
+    }
+
+    fn label(self) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        format!("{} {} {}", self.d, MONTHS[(self.m as usize) - 1], self.y)
+    }
+}
+
+fn days_in_month(year: i32, month: i32) -> i32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap(year) => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+
+fn is_leap(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn advance_recurrence(raw: &str, now: &str) -> Result<Advance, IcsError> {
+    let tree = parse_tree(raw)?;
+    let Some(todo) = top_vtodos(&tree).into_iter().next() else {
+        return Ok(Advance::None);
+    };
+    let Some(rule_text) = prop_value(todo, "RRULE") else {
+        return Ok(Advance::None);
+    };
+    if todo.props.iter().any(|prop| {
+        (prop.name == "DUE" || prop.name == "DTSTART")
+            && prop.params.iter().any(|(key, _)| key == "TZID")
+    }) {
+        return Ok(Advance::Unsupported);
+    }
+    let Ok(rule) = parse_rule(rule_text) else {
+        return Ok(Advance::Unsupported);
+    };
+    let due = prop_value(todo, "DUE").and_then(Ymd::parse);
+    let start_prop = prop_value(todo, "DTSTART").and_then(Ymd::parse);
+    let Some(anchor) = due.or(start_prop).or_else(|| Ymd::parse(now)) else {
+        return Ok(Advance::Unsupported);
+    };
+    let series_start = start_prop.or(due).unwrap_or(anchor);
+    let Some(next) = next_occurrence(&rule, series_start, anchor) else {
+        return Ok(Advance::Ended);
+    };
+    let delta = next.ordinal() - anchor.ordinal();
+    if delta <= 0 {
+        return Ok(Advance::Unsupported);
+    }
+    let mut patched = raw.to_string();
+    if due.is_some() {
+        patched = shift_date(&patched, "DUE", delta)?;
+    }
+    if start_prop.is_some() {
+        patched = shift_date(&patched, "DTSTART", delta)?;
+    }
+    let patched = bump(&patched, now)?;
+    Ok(Advance::Moved {
+        raw: patched,
+        label: next.label(),
+    })
+}
+
+fn shift_date(raw: &str, name: &str, delta_days: i64) -> Result<String, IcsError> {
+    let tree = parse_tree(raw)?;
+    let todo = top_vtodos(&tree)
+        .into_iter()
+        .next()
+        .ok_or_else(|| IcsError::new("calendar has no VTODO"))?;
+    let prop = todo
+        .props
+        .iter()
+        .find(|prop| prop.name == name)
+        .ok_or_else(|| IcsError::new(format!("missing {name}")))?;
+    let date = Ymd::parse(&prop.value).ok_or_else(|| IcsError::new(format!("bad {name}")))?;
+    let shifted = date.add_days(delta_days).text();
+    let date_only = prop.value.len() == 8
+        || prop.params.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("VALUE") && value.eq_ignore_ascii_case("DATE")
+        });
+    if date_only {
+        set_named(raw, name, &[("VALUE", "DATE")], &shifted)
+    } else {
+        let time = prop.value.get(8..).unwrap_or("T000000Z");
+        set_named(raw, name, &[], &format!("{shifted}{time}"))
+    }
+}
+
+fn parse_rule(text: &str) -> Result<Rule, ()> {
+    let mut freq = None;
+    let mut interval = 1i32;
+    let mut byday = Vec::new();
+    let mut until = None;
+    let mut count = None;
+    for part in text.split(';') {
+        let (key, value) = part.split_once('=').ok_or(())?;
+        match key.to_ascii_uppercase().as_str() {
+            "FREQ" => {
+                freq = Some(match value.to_ascii_uppercase().as_str() {
+                    "DAILY" => Freq::Daily,
+                    "WEEKLY" => Freq::Weekly,
+                    "MONTHLY" => Freq::Monthly,
+                    "YEARLY" => Freq::Yearly,
+                    _ => return Err(()),
+                });
+            }
+            "INTERVAL" => {
+                interval = value.parse().map_err(|_| ())?;
+                if interval < 1 {
+                    return Err(());
+                }
+            }
+            "BYDAY" => {
+                for day in value.split(',') {
+                    if day.starts_with(|ch: char| ch.is_ascii_digit() || ch == '+' || ch == '-') {
+                        return Err(());
+                    }
+                    byday.push(parse_weekday(day)?);
+                }
+            }
+            "UNTIL" => until = Some(Ymd::parse(value).ok_or(())?),
+            "COUNT" => {
+                let parsed: u32 = value.parse().map_err(|_| ())?;
+                if parsed == 0 {
+                    return Err(());
+                }
+                count = Some(parsed);
+            }
+            "WKST" => {
+                if !value.eq_ignore_ascii_case("MO") {
+                    return Err(());
+                }
+            }
+            _ => return Err(()),
+        }
+    }
+    let Some(freq) = freq else {
+        return Err(());
+    };
+    if matches!(freq, Freq::Daily) && !byday.is_empty() && interval != 1 {
+        return Err(());
+    }
+    if matches!(freq, Freq::Monthly | Freq::Yearly) && !byday.is_empty() {
+        return Err(());
+    }
+    Ok(Rule {
+        freq,
+        interval,
+        byday,
+        until,
+        count,
+    })
+}
+
+fn parse_weekday(value: &str) -> Result<u8, ()> {
+    Ok(match value.to_ascii_uppercase().as_str() {
+        "MO" => 0,
+        "TU" => 1,
+        "WE" => 2,
+        "TH" => 3,
+        "FR" => 4,
+        "SA" => 5,
+        "SU" => 6,
+        _ => return Err(()),
+    })
+}
+
+fn next_occurrence(rule: &Rule, start: Ymd, anchor: Ymd) -> Option<Ymd> {
+    let next = step_from(rule, start, anchor)?;
+    if rule.until.is_some_and(|until| next > until) {
+        return None;
+    }
+    if let Some(limit) = rule.count {
+        let steps = steps_from_start(rule, start, next)?;
+        if steps + 1 > limit {
+            return None;
+        }
+    }
+    Some(next)
+}
+
+fn steps_from_start(rule: &Rule, start: Ymd, target: Ymd) -> Option<u32> {
+    if target == start {
+        return Some(0);
+    }
+    let mut prev = start;
+    for step in 1..800 {
+        let next = step_from(rule, start, prev)?;
+        if next == target {
+            return Some(step);
+        }
+        if next > target {
+            return None;
+        }
+        prev = next;
+    }
+    None
+}
+
+fn step_from(rule: &Rule, start: Ymd, cursor: Ymd) -> Option<Ymd> {
+    match rule.freq {
+        Freq::Daily if rule.byday.is_empty() => Some(cursor.add_days(i64::from(rule.interval))),
+        Freq::Daily => next_weekday(cursor, &rule.byday),
+        Freq::Weekly if rule.byday.is_empty() => {
+            Some(cursor.add_days(i64::from(rule.interval) * 7))
+        }
+        Freq::Weekly => {
+            let mut day = cursor.add_days(1);
+            let window = i64::from(rule.interval) * 7 + 14;
+            for _ in 0..window {
+                let week = week_index(start, day);
+                if week >= 0
+                    && week % i64::from(rule.interval) == 0
+                    && rule.byday.contains(&day.weekday())
+                {
+                    return Some(day);
+                }
+                day = day.add_days(1);
+            }
+            None
+        }
+        Freq::Monthly if rule.byday.is_empty() => Some(cursor.add_months(rule.interval)),
+        Freq::Yearly if rule.byday.is_empty() => {
+            Some(cursor.add_months(rule.interval.saturating_mul(12)))
+        }
+        _ => None,
+    }
+}
+
+fn next_weekday(cursor: Ymd, days: &[u8]) -> Option<Ymd> {
+    let mut day = cursor.add_days(1);
+    for _ in 0..7 {
+        if days.contains(&day.weekday()) {
+            return Some(day);
+        }
+        day = day.add_days(1);
+    }
+    None
+}
+
+fn week_index(start: Ymd, date: Ymd) -> i64 {
+    let start_monday = start.ordinal() - i64::from(start.weekday());
+    let date_monday = date.ordinal() - i64::from(date.weekday());
+    (date_monday - start_monday).div_euclid(7)
+}
+
 fn civil_from_days(z: i64) -> (i32, i32, i32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -965,6 +1330,77 @@ mod tests {
         assert_eq!(kept, vec![single]);
     }
 
+    fn todo_with(extra: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VTODO\nUID:r@tikk\nSTATUS:NEEDS-ACTION\nSUMMARY:Melk\n{extra}END:VTODO\nEND:VCALENDAR\n"
+        )
+    }
+
+    #[test]
+    fn daily_and_monthly_repeats_advance_and_stay_open() {
+        let raw =
+            todo_with("DUE;VALUE=DATE:20261201\nDTSTART;VALUE=DATE:20261201\nRRULE:FREQ=DAILY\n");
+        let done = finish(&raw, NOW).unwrap();
+        assert!(done.advanced);
+        assert_eq!(done.next_label.as_deref(), Some("2 Dec 2026"));
+        assert!(done.raw.contains("DUE;VALUE=DATE:20261202"));
+        assert!(done.raw.contains("DTSTART;VALUE=DATE:20261202"));
+        assert!(done.raw.contains("RRULE:FREQ=DAILY"));
+        assert!(!done.raw.contains("STATUS:COMPLETED"));
+        assert!(!first_todo(&done.raw).unwrap().completed);
+
+        let every_other = todo_with("DUE;VALUE=DATE:20260131\nRRULE:FREQ=MONTHLY;INTERVAL=1\n");
+        let done = finish(&every_other, NOW).unwrap();
+        assert!(done.advanced);
+        assert!(done.raw.contains("DUE;VALUE=DATE:20260228"));
+
+        let leap = todo_with("DUE:20240229T090000Z\nRRULE:FREQ=YEARLY\n");
+        let done = finish(&leap, NOW).unwrap();
+        assert!(done.raw.contains("DUE:20250228T090000Z"));
+        assert!(!done.raw.contains("STATUS:COMPLETED"));
+    }
+
+    #[test]
+    fn weekly_byday_interval_until_and_count() {
+        // 2026-12-02 is a Wednesday.
+        let raw = todo_with(
+            "DTSTART;VALUE=DATE:20261202\nDUE;VALUE=DATE:20261202\nRRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE\n",
+        );
+        let done = finish(&raw, NOW).unwrap();
+        assert!(done.advanced, "{:?}", done.next_label);
+        assert!(done.raw.contains("DUE;VALUE=DATE:20261207"));
+
+        let fortnight =
+            todo_with("DTSTART;VALUE=DATE:20261202\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=WE\n");
+        let done = finish(&fortnight, NOW).unwrap();
+        assert!(done.raw.contains("DTSTART;VALUE=DATE:20261216"));
+
+        let until = todo_with("DUE;VALUE=DATE:20261201\nRRULE:FREQ=DAILY;UNTIL=20261201\n");
+        let done = finish(&until, NOW).unwrap();
+        assert!(!done.advanced);
+        assert!(!done.unsupported_repeat);
+        assert!(done.raw.contains("STATUS:COMPLETED"));
+
+        let count = todo_with("DTSTART;VALUE=DATE:20261201\nRRULE:FREQ=DAILY;COUNT=1\n");
+        let done = finish(&count, NOW).unwrap();
+        assert!(!done.advanced);
+        assert!(done.raw.contains("STATUS:COMPLETED"));
+    }
+
+    #[test]
+    fn complex_repeat_is_completed_and_flagged() {
+        let hourly = todo_with("DUE;VALUE=DATE:20261201\nRRULE:FREQ=HOURLY\n");
+        let done = finish(&hourly, NOW).unwrap();
+        assert!(done.unsupported_repeat);
+        assert!(!done.advanced);
+        assert!(done.raw.contains("STATUS:COMPLETED"));
+
+        let ordinal = todo_with("DUE;VALUE=DATE:20261201\nRRULE:FREQ=MONTHLY;BYDAY=1MO\n");
+        let done = finish(&ordinal, NOW).unwrap();
+        assert!(done.unsupported_repeat);
+        assert!(first_todo(&done.raw).unwrap().completed);
+    }
+
     #[test]
     fn cancelled_status_is_closed() {
         let raw = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:c@tikk\nSTATUS:CANCELLED\nSUMMARY:Old milk\nEND:VTODO\nEND:VCALENDAR\n";
@@ -983,7 +1419,8 @@ mod tests {
     fn new_text_folds_at_75_octets_on_utf8_boundaries() {
         let word = "æ";
         let summary = word.repeat(80);
-        let raw = "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:fold@tikk\nSUMMARY:x\nEND:VTODO\nEND:VCALENDAR\n";
+        let raw =
+            "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:fold@tikk\nSUMMARY:x\nEND:VTODO\nEND:VCALENDAR\n";
         let edited = set_summary(raw, &summary, NOW).unwrap();
         for physical in split_physical(&edited) {
             assert!(
