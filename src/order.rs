@@ -113,8 +113,9 @@ mod tests {
     fn a_full_renumber_when_there_is_no_gap() {
         let siblings = [1, 2, 3];
         let current = [(1, Some(0)), (2, Some(1)), (3, Some(2))];
-        let changed = orders_after_move(&siblings, &current, 3, 0);
-        assert_eq!(changed, vec![(3, 0), (1, 10), (2, 20)]);
+        // 3 sits between 1 and 2. Those orders are adjacent, so the whole run is numbered.
+        let changed = orders_after_move(&siblings, &current, 3, 1);
+        assert_eq!(changed, vec![(3, 10), (2, 20)]);
     }
 
     #[test]
