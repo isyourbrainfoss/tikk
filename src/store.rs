@@ -14,6 +14,7 @@ const SCHEMA_VERSION: i64 = 3;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 300;
 
 const SYNC_INTERVAL_KEY: &str = "sync_interval_secs";
+const LAST_LIST_KEY: &str = "last_list_id";
 
 pub fn known_sync_interval(secs: u64) -> bool {
     matches!(secs, 0 | 60 | 300 | 900 | 1800 | 3600)
@@ -150,6 +151,22 @@ impl Store {
         self.set_setting(SYNC_INTERVAL_KEY, &secs.to_string())
     }
 
+    /// The list that was open last, kept on this device only. It names a row
+    /// of `lists` that still exists and is not deleted; anything else is `None`.
+    pub fn last_list_id(&self) -> Result<Option<i64>, StoreError> {
+        let Some(raw) = self.setting(LAST_LIST_KEY)? else {
+            return Ok(None);
+        };
+        let Some(id) = raw.parse::<i64>().ok() else {
+            return Ok(None);
+        };
+        Ok(self.lists()?.iter().any(|list| list.id == id).then_some(id))
+    }
+
+    pub fn set_last_list_id(&self, id: i64) -> Result<(), StoreError> {
+        self.set_setting(LAST_LIST_KEY, &id.to_string())
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
@@ -281,6 +298,12 @@ impl Store {
     /// A local-only list is removed.
     pub fn delete_list(&self, id: i64) -> Result<(), StoreError> {
         let list = self.list(id)?;
+        // A row id can be reused, so a deleted list must not stay remembered.
+        if self.setting(LAST_LIST_KEY)?.as_deref() == Some(id.to_string().as_str()) {
+            self.conn
+                .execute("DELETE FROM settings WHERE key = ?1", [LAST_LIST_KEY])
+                .map_err(db_err)?;
+        }
         if list.href.is_some() {
             self.conn
                 .execute("UPDATE lists SET deleted = 1 WHERE id = ?1", [id])
@@ -1626,5 +1649,25 @@ mod tests {
         assert!(task.dirty);
         assert_eq!(task.due.as_deref(), Some("20261224"));
         assert!(task.raw_ics.contains("DUE;VALUE=DATE:20261224"));
+    }
+
+    #[test]
+    fn last_list_is_stored_locally_and_only_while_the_list_exists() {
+        let store = Store::open_memory().unwrap();
+        assert_eq!(store.last_list_id().unwrap(), None);
+        let shop = store.create_list("Handleliste", None).unwrap();
+        let work = store.create_list("Work", None).unwrap();
+        store.set_last_list_id(shop).unwrap();
+        assert_eq!(store.last_list_id().unwrap(), Some(shop));
+        store.set_last_list_id(work).unwrap();
+        assert_eq!(store.last_list_id().unwrap(), Some(work));
+        store.delete_list(work).unwrap();
+        assert_eq!(store.last_list_id().unwrap(), None);
+        // A value that names no list, or is not a number, is ignored.
+        store.set_setting("last_list_id", "9999").unwrap();
+        assert_eq!(store.last_list_id().unwrap(), None);
+        store.set_setting("last_list_id", "x").unwrap();
+        assert_eq!(store.last_list_id().unwrap(), None);
+        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
     }
 }

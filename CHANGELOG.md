@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tikk opens in the list that was open last. The list id is kept in the local `settings` table (schema 3, no schema change) and never goes to Nextcloud or CalDAV. On a phone it opens straight into that list, and Back still reaches the list overview. If the list is gone (deleted, or its account was removed), the app starts on the overview. Deleting a list forgets it.
+
 ## 0.3.1 — 2026-12-02
 
 - The AppStream developer name shown in Bazaar is `isyourbrainfoss`. The About-related Cargo authors and the PRODID on newly written tasks use the same name (`-//isyourbrainfoss//Tikk//EN`).

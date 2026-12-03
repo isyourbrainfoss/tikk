@@ -30,6 +30,7 @@ pub struct Window {
     store: Arc<Mutex<Store>>,
     sync: sync::Handle,
     sync_again: Rc<Cell<bool>>,
+    reloading: Rc<Cell<bool>>,
     stack: gtk::Stack,
     chrome: SyncChrome,
     sync_timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -53,6 +54,7 @@ impl Window {
         let overlay = adw::ToastOverlay::new();
         let sync = sync::Handle::spawn();
         let sync_again = Rc::new(Cell::new(false));
+        let reloading = Rc::new(Cell::new(false));
         let sync_timer = Rc::new(RefCell::new(None));
         let sync_generation = Rc::new(Cell::new(0u32));
 
@@ -157,6 +159,7 @@ impl Window {
             store: store.clone(),
             sync,
             sync_again: sync_again.clone(),
+            reloading: reloading.clone(),
             stack: stack.clone(),
             chrome: chrome.clone(),
             sync_timer: sync_timer.clone(),
@@ -202,7 +205,14 @@ impl Window {
         list_page.set_phone(split.is_collapsed());
 
         install_actions(&parts);
-        parts.reload_lists(None);
+        // Open the list that was open last. The lists are local rows, so they
+        // are there before the first frame and nothing flashes. A list that is
+        // gone gives None, and the app starts on the list overview as before.
+        let last = with_store(&store, |db| db.last_list_id().ok().flatten());
+        parts.reload_lists(last);
+        if last.is_some() {
+            parts.split.set_show_content(true);
+        }
         parts.start_sync_timer();
         // A capture forces the status line itself. The startup sync would
         // replace that a second later, and with no account it clears it.
@@ -234,6 +244,7 @@ impl Window {
             sync_commands: self.sync.command_sender(),
             sync_events: self.sync.event_receiver(),
             sync_again: self.sync_again.clone(),
+            reloading: self.reloading.clone(),
             stack: self.stack.clone(),
             chrome: self.chrome.clone(),
             sync_timer: self.sync_timer.clone(),
@@ -273,6 +284,7 @@ struct WindowParts {
     sync_commands: async_channel::Sender<Command>,
     sync_events: async_channel::Receiver<Event>,
     sync_again: Rc<Cell<bool>>,
+    reloading: Rc<Cell<bool>>,
     stack: gtk::Stack,
     chrome: SyncChrome,
     sync_timer: Rc<RefCell<Option<glib::SourceId>>>,
@@ -281,6 +293,14 @@ struct WindowParts {
 
 impl WindowParts {
     fn reload_lists(&self, select: Option<i64>) {
+        // The sidebar is rebuilt here. Re-selecting a row is not the user
+        // opening a list, so it must not change the remembered list.
+        self.reloading.set(true);
+        self.rebuild_sidebar(select);
+        self.reloading.set(false);
+    }
+
+    fn rebuild_sidebar(&self, select: Option<i64>) {
         while let Some(child) = self.lists.first_child() {
             self.lists.remove(&child);
         }
@@ -348,6 +368,16 @@ impl WindowParts {
         };
         self.set_content_heading(&list.display_name);
         self.list_page.show_list(Some(list.id));
+        if !self.reloading.get() {
+            self.remember_list(list.id);
+        }
+    }
+
+    /// Local only: the `settings` table, never CalDAV.
+    fn remember_list(&self, id: i64) {
+        with_store(&self.store, |db| {
+            let _ = db.set_last_list_id(id);
+        });
     }
 
     fn set_content_heading(&self, title: &str) {
@@ -358,6 +388,11 @@ impl WindowParts {
     fn reveal_tasks(&self, source: SelectionSource) {
         if opens_content(self.split.is_collapsed(), source) {
             self.split.set_show_content(true);
+        }
+        if source == SelectionSource::UserActivate {
+            if let Some(id) = self.current_list() {
+                self.remember_list(id);
+            }
         }
     }
 
