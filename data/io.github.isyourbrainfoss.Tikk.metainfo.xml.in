@@ -70,6 +70,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.0" date="2026-12-03">
+      <description>
+        <p>
+          Tikk opens in the list you had open last.
+          Each list has a view setting: grouping on or off, and sorting by own order, store, category, last added, or name.
+          Categories are read and written as tags, so Nextcloud Tasks shows them.
+          New app icon in the GNOME style.
+        </p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-02">
       <description>
         <p>
