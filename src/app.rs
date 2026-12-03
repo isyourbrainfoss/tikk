@@ -49,6 +49,7 @@ pub fn run() -> glib::ExitCode {
             return;
         }
         ui::add_icon_search_path();
+        gtk::Window::set_default_icon_name(crate::APP_ID);
         ui::load_css();
         let window = Window::new(app, store_for_window.clone());
         window.present();
