@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Tikk opens in the list that was open last. The list id is kept in the local `settings` table (schema 3, no schema change) and never goes to Nextcloud or CalDAV. On a phone it opens straight into that list, and Back still reaches the list overview. If the list is gone (deleted, or its account was removed), the app starts on the overview. Deleting a list forgets it.
+- Each list has a **Visning…** (View) setting: grouping by category on or off, and a sort mode: own order, by store, by category, last added, or alphabetical. It is stored per list in the local `settings` table (`list_view_<id>`, no schema change) and never goes to Nextcloud. Lists with a store keep the old aisle headers until you change the view. Items never move when you check them off, and the undo toast stays. The view only arranges top-level items (subtasks stay under their parent) and never rewrites the saved order. Drag handles and Move up/down show only in own order.
+- Categories are real now: Tikk reads, keeps and writes the `CATEGORIES` property on tasks (shown as tags in Nextcloud Tasks). Set category writes it, and an explicit category wins over the keyword guess. Grouping and category sort use the first tag, matched without regard to case against the store's aisle names. Commas in a category name are replaced by spaces.
 
 ## 0.3.1 — 2026-12-02
 

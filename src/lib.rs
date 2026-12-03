@@ -14,6 +14,7 @@ pub mod scroll_anchor;
 pub mod store;
 pub mod stores;
 pub mod sync;
+pub mod view;
 
 #[cfg(feature = "ui")]
 pub mod accounts;

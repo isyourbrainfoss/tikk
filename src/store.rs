@@ -7,6 +7,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ics;
+use crate::view::ListView;
 
 const SCHEMA_VERSION: i64 = 3;
 
@@ -15,6 +16,7 @@ pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 300;
 
 const SYNC_INTERVAL_KEY: &str = "sync_interval_secs";
 const LAST_LIST_KEY: &str = "last_list_id";
+const LIST_VIEW_PREFIX: &str = "list_view_";
 
 pub fn known_sync_interval(secs: u64) -> bool {
     matches!(secs, 0 | 60 | 300 | 900 | 1800 | 3600)
@@ -107,6 +109,16 @@ pub struct Task {
     pub tombstone: bool,
 }
 
+impl Task {
+    /// The `CATEGORIES` tags in the stored calendar text. Read from the text
+    /// each time, so there is no second copy to keep in step with the server.
+    pub fn categories(&self) -> Vec<String> {
+        ics::first_todo(&self.raw_ics)
+            .map(|todo| todo.categories)
+            .unwrap_or_default()
+    }
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -165,6 +177,17 @@ impl Store {
 
     pub fn set_last_list_id(&self, id: i64) -> Result<(), StoreError> {
         self.set_setting(LAST_LIST_KEY, &id.to_string())
+    }
+
+    /// How one list is shown, kept on this device only. `None` until the user
+    /// picks something, so the caller can apply its own default.
+    pub fn list_view(&self, list_id: i64) -> Result<Option<ListView>, StoreError> {
+        let key = format!("{LIST_VIEW_PREFIX}{list_id}");
+        Ok(self.setting(&key)?.and_then(|raw| ListView::decode(&raw)))
+    }
+
+    pub fn set_list_view(&self, list_id: i64, view: ListView) -> Result<(), StoreError> {
+        self.set_setting(&format!("{LIST_VIEW_PREFIX}{list_id}"), &view.encode())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
@@ -298,7 +321,14 @@ impl Store {
     /// A local-only list is removed.
     pub fn delete_list(&self, id: i64) -> Result<(), StoreError> {
         let list = self.list(id)?;
-        // A row id can be reused, so a deleted list must not stay remembered.
+        // A row id can be reused, so a deleted list must not keep its view.
+        self.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [format!("{LIST_VIEW_PREFIX}{id}")],
+            )
+            .map_err(db_err)?;
+        // Same for the remembered list.
         if self.setting(LAST_LIST_KEY)?.as_deref() == Some(id.to_string().as_str()) {
             self.conn
                 .execute("DELETE FROM settings WHERE key = ?1", [LAST_LIST_KEY])
@@ -780,6 +810,14 @@ impl Store {
     pub fn set_summary(&self, id: i64, summary: &str) -> Result<(), StoreError> {
         let task = self.task(id)?;
         let raw = ics::set_summary(&task.raw_ics, summary, &ics::stamp_now())?;
+        self.set_dirty_raw(id, &raw)
+    }
+
+    /// Tags written as `CATEGORIES`, so Nextcloud Tasks shows them. An empty
+    /// slice removes the property.
+    pub fn set_categories(&self, id: i64, tags: &[String]) -> Result<(), StoreError> {
+        let task = self.task(id)?;
+        let raw = ics::set_categories(&task.raw_ics, tags, &ics::stamp_now())?;
         self.set_dirty_raw(id, &raw)
     }
 
@@ -1669,5 +1707,46 @@ mod tests {
         store.set_setting("last_list_id", "x").unwrap();
         assert_eq!(store.last_list_id().unwrap(), None);
         assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn list_view_is_per_list_local_and_forgotten_with_the_list() {
+        use crate::view::{ListView, SortMode};
+        let store = Store::open_memory().unwrap();
+        let shop = store.create_list("Handleliste", None).unwrap();
+        let work = store.create_list("Work", None).unwrap();
+        assert_eq!(store.list_view(shop).unwrap(), None);
+        let view = ListView {
+            group: false,
+            sort: SortMode::Alphabetical,
+        };
+        store.set_list_view(shop, view).unwrap();
+        assert_eq!(store.list_view(shop).unwrap(), Some(view));
+        assert_eq!(store.list_view(work).unwrap(), None);
+        store.set_setting("list_view_2", "nonsense").unwrap();
+        assert_eq!(store.list_view(work).unwrap(), None);
+        store.delete_list(shop).unwrap();
+        assert_eq!(store.list_view(shop).unwrap(), None);
+        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn categories_are_written_as_a_tag_and_marked_for_sync() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Handleliste", None).unwrap();
+        let task = store.create_task(list, "Melk", None, Some(0)).unwrap();
+        assert!(task.categories().is_empty());
+        store.mark_synced(task.id, "/x.ics", "e1").unwrap();
+        store
+            .set_categories(task.id, &["Meieri".to_string()])
+            .unwrap();
+        let task = store.task(task.id).unwrap();
+        assert!(task.dirty);
+        assert_eq!(task.categories(), vec!["Meieri".to_string()]);
+        assert!(task.raw_ics.contains("CATEGORIES:Meieri"));
+        store.set_categories(task.id, &[]).unwrap();
+        let task = store.task(task.id).unwrap();
+        assert!(task.categories().is_empty());
+        assert!(!task.raw_ics.contains("CATEGORIES"));
     }
 }

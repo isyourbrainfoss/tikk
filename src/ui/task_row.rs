@@ -22,6 +22,8 @@ pub struct RowSpec {
     pub checked: bool,
     pub has_children: bool,
     pub expanded: bool,
+    /// Drag handle and Flytt opp/ned only make sense in the manual order.
+    pub reorder: bool,
 }
 
 pub struct RowActions {
@@ -141,7 +143,9 @@ impl TaskRow {
             source.set_icon(Some(&paintable), drag_body.width() - 60, 24);
         });
         handle.add_controller(drag);
-        body.append(&handle);
+        if spec.reorder {
+            body.append(&handle);
+        }
 
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("view-more-symbolic");
@@ -170,6 +174,7 @@ impl TaskRow {
             popover_hide.popdown();
             on_move(-1);
         });
+        up.set_visible(spec.reorder);
         menu.append(&up);
 
         let down = gtk::Button::with_label(text::MOVE_DOWN);
@@ -179,6 +184,7 @@ impl TaskRow {
             popover_hide.popdown();
             on_move(1);
         });
+        down.set_visible(spec.reorder);
         menu.append(&down);
 
         let category = gtk::Button::with_label(text::SET_CATEGORY);

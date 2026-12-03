@@ -15,11 +15,12 @@ use crate::store::{Account, AccountKind, Store};
 use crate::sync::{self, Command, Event};
 
 use super::accounts as accounts_ui;
-use super::list_page::ListPage;
+use super::list_page::{self, ListPage};
 use super::nav::{SelectionSource, opens_content};
 use super::settings;
 use super::stores_dialog;
 use super::text;
+use crate::view::{ListView, SortMode};
 
 pub struct Window {
     window: adw::ApplicationWindow,
@@ -458,6 +459,13 @@ impl WindowParts {
             ui.prompt_sort(list_id);
         }));
 
+        let ui = self.clone();
+        let pop = popover.clone();
+        box_.append(&menu_button(text::VIEW, move |_| {
+            pop.popdown();
+            ui.prompt_view(list_id);
+        }));
+
         if list.href.is_none() {
             let ui = self.clone();
             let pop = popover.clone();
@@ -601,6 +609,65 @@ impl WindowParts {
                     let _ = db.delete_list(id);
                 });
                 ui.reload_lists(None);
+            }
+            dialog.close();
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Grouping on or off, and the sort mode, for one list.
+    fn prompt_view(&self, list_id: i64) {
+        let open_here = self.list_page.list_id() == Some(list_id);
+        let current = if open_here {
+            self.list_page.view()
+        } else {
+            with_store(&self.store, |db| list_page::saved_view(db, list_id))
+        };
+        let group = gtk::Switch::new();
+        group.set_active(current.group);
+        group.set_valign(gtk::Align::Center);
+        let group_label = gtk::Label::new(Some(text::GROUP_BY_CATEGORY));
+        group_label.set_hexpand(true);
+        group_label.set_halign(gtk::Align::Start);
+        let group_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        group_row.append(&group_label);
+        group_row.append(&group);
+        let labels: Vec<String> = SortMode::ALL
+            .iter()
+            .map(|mode| sort_mode_label(*mode).to_string())
+            .collect();
+        let selected = SortMode::ALL
+            .iter()
+            .position(|mode| *mode == current.sort)
+            .unwrap_or(0);
+        let (choices, index) = choice_list(&labels, selected);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.append(&group_row);
+        body.append(&choices);
+        let dialog = adw::AlertDialog::new(Some(text::VIEW_TITLE), Some(text::VIEW_BODY));
+        dialog.set_extra_child(Some(&body));
+        dialog.add_response("cancel", text::CANCEL);
+        dialog.add_response("apply", text::APPLY);
+        dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("apply"));
+        let ui = self.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            if response == "apply" {
+                let sort = SortMode::ALL
+                    .get(index.get() as usize)
+                    .copied()
+                    .unwrap_or(SortMode::Manual);
+                let view = ListView {
+                    group: group.is_active(),
+                    sort,
+                };
+                if ui.list_page.list_id() == Some(list_id) {
+                    ui.list_page.set_view(view);
+                } else {
+                    with_store(&ui.store, |db| {
+                        let _ = db.set_list_view(list_id, view);
+                    });
+                }
             }
             dialog.close();
         });
@@ -1115,6 +1182,16 @@ fn empty_page() -> (adw::StatusPage, gtk::Button, gtk::Button) {
 }
 
 /// Radio rows inside the dialog. A `GtkDropDown` popup is clipped on a phone.
+fn sort_mode_label(mode: SortMode) -> &'static str {
+    match mode {
+        SortMode::Manual => text::SORT_MANUAL,
+        SortMode::Store => text::SORT_STORE,
+        SortMode::Category => text::SORT_CATEGORY,
+        SortMode::LastAdded => text::SORT_LAST_ADDED,
+        SortMode::Alphabetical => text::SORT_ALPHABETICAL,
+    }
+}
+
 fn choice_list(labels: &[String], selected: usize) -> (gtk::ScrolledWindow, Rc<Cell<u32>>) {
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let chosen = Rc::new(Cell::new(

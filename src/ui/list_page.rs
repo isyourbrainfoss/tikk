@@ -19,6 +19,7 @@ use crate::order;
 use crate::scroll_anchor;
 use crate::store::{Store, Task};
 use crate::stores::{self, Categorizer, SortInput};
+use crate::view::{self, ListView};
 
 use super::quick_add;
 use super::task_row::{self, RowActions, TaskRow};
@@ -53,6 +54,7 @@ struct State {
     on_edit: Rc<dyn Fn()>,
     rows: Vec<LiveRow>,
     show_completed: bool,
+    view: ListView,
 }
 
 #[derive(Clone)]
@@ -137,6 +139,7 @@ impl ListPage {
                 on_edit,
                 rows: Vec::new(),
                 show_completed: false,
+                view: ListView::manual(false),
             })),
         };
         let created = page.clone();
@@ -155,6 +158,23 @@ impl ListPage {
 
     pub fn list_id(&self) -> Option<i64> {
         self.state.borrow().list_id
+    }
+
+    pub fn view(&self) -> ListView {
+        self.state.borrow().view
+    }
+
+    /// Show the open list another way. The choice is saved for this list
+    /// only, on this device. Nothing is rewritten in the tasks, and the
+    /// scroll position is held the same way a check-off holds it.
+    pub fn set_view(&self, new_view: ListView) {
+        let Some(list_id) = self.list_id() else {
+            return;
+        };
+        let store = self.state.borrow().store.clone();
+        let _ = with_store(&store, |db| db.set_list_view(list_id, new_view));
+        self.state.borrow_mut().view = new_view;
+        self.rebuild_preserving();
     }
 
     pub fn show_completed(&self) -> bool {
@@ -625,12 +645,14 @@ impl ListPage {
             return;
         };
         let store = self.state.borrow().store.clone();
-        let show = with_store(&store, |db| {
-            db.list(list_id)
-                .ok()
-                .is_some_and(|list| list.show_completed)
+        let (show, list_view) = with_store(&store, |db| {
+            let list = db.list(list_id).ok();
+            let show = list.as_ref().is_some_and(|list| list.show_completed);
+            (show, saved_view(db, list_id))
         });
-        self.state.borrow_mut().show_completed = show;
+        let mut state = self.state.borrow_mut();
+        state.show_completed = show;
+        state.view = list_view;
     }
 
     fn rebuild_preserving(&self) {
@@ -666,6 +688,10 @@ impl ListPage {
         let open_nodes = model::build_tree(&open_flat);
         let done_nodes = model::build_tree(&done_flat);
         let by_id: HashMap<i64, &Task> = tasks.iter().map(|task| (task.id, task)).collect();
+        let list_view = self.state.borrow().view;
+        let (open_nodes, headers) = with_store(&store, |db| {
+            arrange_roots(db, list_id, open_nodes, &by_id, list_view)
+        });
         let mut open_rows = Vec::new();
         flatten(
             &open_nodes,
@@ -687,18 +713,14 @@ impl ListPage {
             &mut done_rows,
         );
 
-        let labels = with_store(&store, |db| aisle_labels(db, list_id, &open_rows));
         self.park_focus();
         self.clear_rows();
         let mut kept = Vec::new();
-        let mut previous_aisle: Option<String> = None;
         for spec in &open_rows {
             if spec.depth == 0
-                && let Some(aisle) = labels.get(&spec.id)
-                && previous_aisle.as_deref() != Some(aisle.as_str())
+                && let Some(header) = headers.get(&spec.id)
             {
-                self.open_list.append(&section_row(aisle));
-                previous_aisle = Some(aisle.clone());
+                self.open_list.append(&section_row(header));
             }
             let widgets = self.make_row(spec);
             self.open_list.append(&widgets.row);
@@ -746,6 +768,7 @@ impl ListPage {
                 checked: spec.checked,
                 has_children: spec.has_children,
                 expanded: spec.expanded,
+                reorder: self.state.borrow().view.sort == view::SortMode::Manual,
             },
             RowActions {
                 toggle,
@@ -1052,6 +1075,7 @@ impl ListPage {
                     let slug = aisle.slug.clone();
                     let aisle_name = aisle.name.clone();
                     let layout_name = layout.name.clone();
+                    let task_id = id;
                     let page = page.clone();
                     let summary = summary.clone();
                     let dialog = dialog.clone();
@@ -1063,7 +1087,12 @@ impl ListPage {
                         with_store(&store, |db| {
                             let _ = db.learn_category(&summary, &slug);
                             let _ = db.set_store_name(list_id, Some(&layout_name));
+                            // The tag travels with the task, so Nextcloud Tasks
+                            // shows it and a second device groups the same way.
+                            let _ = db.set_categories(task_id, std::slice::from_ref(&aisle_name));
                         });
+                        page.rebuild_preserving();
+                        (page.state.borrow().on_edit)();
                         page.toast_note(&text::category_set(&summary, &aisle_name));
                         dialog.close();
                     });
@@ -1288,38 +1317,106 @@ fn section_row(title: &str) -> gtk::ListBoxRow {
     row
 }
 
-fn aisle_labels(db: &Store, list_id: i64, open_rows: &[Shown]) -> HashMap<i64, String> {
-    let Ok(list) = db.list(list_id) else {
-        return HashMap::new();
-    };
-    let Some(name) = list.store_name else {
-        return HashMap::new();
-    };
-    let Ok(Some(layout)) = db.layout_by_name(&name) else {
-        return HashMap::new();
-    };
-    let learned = db.learned_categories().unwrap_or_default();
-    let tops: Vec<&Shown> = open_rows.iter().filter(|row| row.depth == 0).collect();
-    let items: Vec<stores::ItemText> = tops
-        .iter()
-        .map(|row| stores::ItemText {
-            text: row.summary.clone(),
+/// The view saved for a list. A list that already had a store keeps its
+/// aisle headers until the user turns them off.
+pub(super) fn saved_view(db: &Store, list_id: i64) -> ListView {
+    if let Ok(Some(saved)) = db.list_view(list_id) {
+        return saved;
+    }
+    let has_store = db
+        .list(list_id)
+        .ok()
+        .is_some_and(|list| list.store_name.is_some());
+    ListView::manual(has_store)
+}
+
+/// Put the top-level rows in the order the view asks for and say which row
+/// starts a group. Children stay inside their parent.
+fn arrange_roots(
+    db: &Store,
+    list_id: i64,
+    roots: Vec<model::Node>,
+    by_id: &HashMap<i64, &Task>,
+    list_view: ListView,
+) -> (Vec<model::Node>, HashMap<i64, String>) {
+    let layout = db
+        .list(list_id)
+        .ok()
+        .and_then(|list| list.store_name)
+        .and_then(|name| db.layout_by_name(&name).ok().flatten());
+    let aisle_of = |name: &str| -> Option<usize> {
+        layout.as_ref().and_then(|layout| {
+            layout
+                .categories
+                .iter()
+                .position(|aisle| aisle.name.eq_ignore_ascii_case(name))
         })
-        .collect();
-    let chain = stores::ChainCategorizer {
-        learned,
-        keywords: stores::KeywordCategorizer,
     };
-    let found = chain.categorize(&items, &layout);
-    tops.into_iter()
-        .zip(found)
-        .map(|(row, category)| {
-            let label = category
-                .and_then(|id| layout.categories.get(id.0).map(|aisle| aisle.name.clone()))
-                .unwrap_or_else(|| text::ANNET.to_string());
-            (row.id, label)
-        })
-        .collect()
+    let mut items: Vec<view::Item> = Vec::new();
+    let mut untagged: Vec<usize> = Vec::new();
+    for node in &roots {
+        let Some(task) = by_id.get(&node.id) else {
+            continue;
+        };
+        let tag = task.categories().into_iter().next();
+        let aisle = tag.as_deref().and_then(aisle_of);
+        let category = match (&tag, aisle, &layout) {
+            (Some(_), Some(index), Some(layout)) => {
+                layout.categories.get(index).map(|aisle| aisle.name.clone())
+            }
+            (Some(tag), _, _) => Some(tag.clone()),
+            _ => None,
+        };
+        if tag.is_none() {
+            untagged.push(items.len());
+        }
+        items.push(view::Item {
+            id: task.id,
+            summary: task.summary.clone(),
+            created: task.created,
+            category,
+            aisle,
+        });
+    }
+    // No tag: ask the store's categoriser, as Sort by store does.
+    if let Some(layout) = &layout
+        && !untagged.is_empty()
+    {
+        let texts: Vec<stores::ItemText> = untagged
+            .iter()
+            .map(|&index| stores::ItemText {
+                text: items[index].summary.clone(),
+            })
+            .collect();
+        let chain = stores::ChainCategorizer {
+            learned: db.learned_categories().unwrap_or_default(),
+            keywords: stores::KeywordCategorizer,
+        };
+        for (&index, found) in untagged.iter().zip(chain.categorize(&texts, layout)) {
+            if let Some(id) = found
+                && let Some(aisle) = layout.categories.get(id.0)
+            {
+                items[index].category = Some(aisle.name.clone());
+                items[index].aisle = Some(id.0);
+            }
+        }
+    }
+    let placed = view::arrange(&items, list_view, text::ANNET);
+    let mut by_node: HashMap<i64, model::Node> =
+        roots.into_iter().map(|node| (node.id, node)).collect();
+    let mut ordered = Vec::with_capacity(placed.len());
+    let mut headers = HashMap::new();
+    for item in placed {
+        if let Some(node) = by_node.remove(&item.id) {
+            ordered.push(node);
+        }
+        if let Some(header) = item.header {
+            headers.insert(item.id, header);
+        }
+    }
+    // A root the tasks map did not know cannot be placed; keep it last.
+    ordered.extend(by_node.into_values());
+    (ordered, headers)
 }
 
 fn pending_sets(provisional: &Option<Provisional>) -> (HashSet<i64>, HashSet<i64>) {

@@ -48,6 +48,9 @@ pub struct TodoFields {
     pub dtstamp_unix: Option<i64>,
     pub due: Option<String>,
     pub due_is_date: bool,
+    /// Every `CATEGORIES` value, split on commas. Nextcloud Tasks shows these
+    /// as tags.
+    pub categories: Vec<String>,
     pub raw_created: Option<String>,
     pub raw_last_modified: Option<String>,
     pub raw_dtstamp: Option<String>,
@@ -191,6 +194,29 @@ pub fn set_parent(raw: &str, parent: Option<&str>, now: &str) -> Result<String, 
 
 pub fn set_sort_order(raw: &str, order: i64, now: &str) -> Result<String, IcsError> {
     let patched = set_named(raw, "X-APPLE-SORT-ORDER", &[], &order.to_string())?;
+    bump(&patched, now)
+}
+
+/// Replace `CATEGORIES` with one line holding `tags`, or drop it when `tags`
+/// is empty. Other properties, including other `CATEGORIES` parameters on
+/// unrelated components, stay as they are. A comma inside a tag would split
+/// it for every other client, so it becomes a space.
+pub fn set_categories(raw: &str, tags: &[String], now: &str) -> Result<String, IcsError> {
+    let mut clean: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.replace([',', '\n', '\r'], " ");
+        let tag = tag.trim();
+        if !tag.is_empty() && !clean.iter().any(|seen| seen.eq_ignore_ascii_case(tag)) {
+            clean.push(tag.to_string());
+        }
+    }
+    let patched = if clean.is_empty() {
+        remove_named(raw, "CATEGORIES")?
+    } else {
+        let value: Vec<String> = clean.iter().map(|tag| escape_text(tag)).collect();
+        let line = fold_line(&format!("CATEGORIES:{}", value.join(",")), newline(raw));
+        patch_matching(raw, |prop| prop.name == "CATEGORIES", Some(line))?
+    };
     bump(&patched, now)
 }
 
@@ -356,10 +382,24 @@ fn fields_of(comp: &Comp) -> TodoFields {
         dtstamp_unix: raw_dtstamp.as_deref().and_then(parse_stamp),
         due: due_prop.map(|prop| prop.value.clone()),
         due_is_date,
+        categories: categories_of(comp),
         raw_created,
         raw_last_modified,
         raw_dtstamp,
     }
+}
+
+fn categories_of(comp: &Comp) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for prop in comp.props.iter().filter(|prop| prop.name == "CATEGORIES") {
+        for tag in prop.value.split(',') {
+            let tag = tag.trim();
+            if !tag.is_empty() && !out.iter().any(|seen| seen.eq_ignore_ascii_case(tag)) {
+                out.push(tag.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// `COMPLETED` and `CANCELLED` are both closed. A cancelled task is not an
@@ -1458,5 +1498,39 @@ mod tests {
         assert_eq!(fields.raw_dtstamp.as_deref(), Some("20240115T100000Z"));
         assert_eq!(fields.raw_created.as_deref(), Some("20240115T100000Z"));
         assert_eq!(before, raw);
+    }
+
+    #[test]
+    fn categories_are_read_split_and_kept_on_a_read() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:c1\r\nSUMMARY:x\r\nCATEGORIES:Meieri,Frukt\r\nCATEGORIES:meieri, Bakeri\r\nX-KEEP:1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let todo = first_todo(raw).unwrap();
+        assert_eq!(todo.categories, vec!["Meieri", "Frukt", "Bakeri"]);
+        assert_eq!(round_trip(raw).unwrap(), raw);
+    }
+
+    #[test]
+    fn set_categories_replaces_in_place_and_keeps_everything_else() {
+        let raw = fixture("thunderbird.ics");
+        let before = first_todo(&raw).unwrap();
+        assert!(before.categories.contains(&"Personal".to_string()));
+        let tags = vec!["Meieri".to_string(), "Ost, gul".to_string()];
+        let patched = set_categories(&raw, &tags, NOW).unwrap();
+        let after = first_todo(&patched).unwrap();
+        assert_eq!(after.categories, vec!["Meieri", "Ost  gul"]);
+        assert!(!patched.contains("CATEGORIES:Personal"));
+        assert_eq!(patched.matches("CATEGORIES").count(), 1);
+        assert!(patched.contains("X-MOZ-LASTACK:20240301T120000Z"));
+        assert!(patched.contains(&format!("LAST-MODIFIED:{NOW}")));
+        let cleared = set_categories(&patched, &[], NOW).unwrap();
+        assert!(first_todo(&cleared).unwrap().categories.is_empty());
+        assert!(!cleared.contains("CATEGORIES"));
+    }
+
+    #[test]
+    fn set_categories_adds_the_line_when_there_was_none() {
+        let raw = new_todo("u1@tikk", "Melk", NOW);
+        let patched = set_categories(&raw, &["Meieri".to_string()], NOW).unwrap();
+        assert_eq!(first_todo(&patched).unwrap().categories, vec!["Meieri"]);
+        assert_eq!(first_todo(&patched).unwrap().summary, "Melk");
     }
 }

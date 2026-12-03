@@ -54,6 +54,17 @@ pub const DELETE_LIST_LOCAL: &str = "Dette sletter listen og oppgavene fra denne
 pub const SORT_BODY: &str =
     "Sorter de åpne punktene etter denne butikken. Underoppgaver blir hos forelderen.";
 pub const SORT: &str = "Sorter";
+pub const VIEW: &str = "Visning…";
+pub const VIEW_TITLE: &str = "Visning";
+pub const VIEW_BODY: &str =
+    "Gjelder bare denne listen på denne enheten. Egen rekkefølge blir ikke endret.";
+pub const GROUP_BY_CATEGORY: &str = "Grupper etter kategori";
+pub const APPLY: &str = "Bruk";
+pub const SORT_MANUAL: &str = "Egen rekkefølge";
+pub const SORT_STORE: &str = "Etter butikk";
+pub const SORT_CATEGORY: &str = "Etter kategori";
+pub const SORT_LAST_ADDED: &str = "Sist lagt til";
+pub const SORT_ALPHABETICAL: &str = "Alfabetisk";
 pub const ACCOUNT: &str = "Konto";
 pub const MOVE: &str = "Flytt";
 pub const ACCOUNTS: &str = "Kontoer";
