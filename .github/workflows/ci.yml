@@ -139,6 +139,12 @@ jobs:
           # What bob sees, for the log.
           curl -sS -u bob:'Bob-Tikk-ro-share-7Qx2Lm9Kd4' -X PROPFIND "$base/remote.php/dav/calendars/bob/" -H 'Depth: 1' \
             --data '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:current-user-privilege-set/></d:prop></d:propfind>' | head -c 3000 || true
+          # A group with bob in it, for sharing a list with a group.
+          curl -fsS -u tikk:tikk -H 'OCS-APIRequest: true' -X POST "$base/ocs/v2.php/cloud/groups" \
+            -d groupid=tikk-team -o /dev/null
+          curl -fsS -u tikk:tikk -H 'OCS-APIRequest: true' -X POST "$base/ocs/v2.php/cloud/users/bob/groups" \
+            -d groupid=tikk-team -o /dev/null
+          echo "TIKK_IT_GROUP=tikk-team" >> "$GITHUB_ENV"
           echo "TIKK_IT_RO_USER=bob" >> "$GITHUB_ENV"
           echo "TIKK_IT_RO_PASSWORD=Bob-Tikk-ro-share-7Qx2Lm9Kd4" >> "$GITHUB_ENV"
           echo "TIKK_IT_RO_LIST=tikk-ro" >> "$GITHUB_ENV"

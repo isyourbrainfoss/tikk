@@ -1157,6 +1157,40 @@ mod tests {
         let theirs_session = Session::connect(&url, &sharee, &sharee_pw).await.unwrap();
         let (_, left) = theirs_session.discover().await.unwrap();
         assert!(left.iter().all(|calendar| !calendar.name.contains(&name)));
+
+        // 6. A group works the same way. The sharee is a member of it.
+        let Ok(group) = std::env::var("TIKK_IT_GROUP") else {
+            return;
+        };
+        let found = search(&connection, &href, &group).await.unwrap();
+        let candidate = found
+            .iter()
+            .find(|candidate| candidate.kind == PrincipalKind::Group && candidate.id == group)
+            .unwrap_or_else(|| panic!("group {group} not in {found:?}"));
+        let principal = candidate.href();
+        let invite = grant(&connection, &href, &principal, Access::Read)
+            .await
+            .unwrap();
+        assert_eq!(invite.sharees.len(), 1, "{invite:?}");
+        assert_eq!(invite.sharees[0].kind, PrincipalKind::Group);
+        let (_, via_group) = theirs_session.discover().await.unwrap();
+        let seen = via_group
+            .iter()
+            .find(|calendar| calendar.name.contains(&name))
+            .expect("a group member sees the list");
+        assert_eq!(seen.writable, Some(false), "{seen:?}");
+        let invite = grant(&connection, &href, &principal, Access::ReadWrite)
+            .await
+            .unwrap();
+        assert_eq!(invite.sharees[0].access, Access::ReadWrite);
+        let (_, via_group) = theirs_session.discover().await.unwrap();
+        let seen = via_group
+            .iter()
+            .find(|calendar| calendar.name.contains(&name))
+            .expect("still visible");
+        assert_eq!(seen.writable, Some(true), "{seen:?}");
+        let invite = revoke(&connection, &href, &principal).await.unwrap();
+        assert!(invite.sharees.is_empty(), "{invite:?}");
     }
 
     #[tokio::test]

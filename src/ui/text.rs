@@ -347,4 +347,18 @@ mod tests {
             "Synkronisert for 3 dager siden"
         );
     }
+    #[test]
+    fn share_failures_say_what_happened_and_that_nothing_changed() {
+        let failure = |kind| ShareFailure {
+            kind,
+            detail: "detail".into(),
+        };
+        let offline = share_failure(&failure(ShareFailureKind::Offline));
+        assert!(offline.contains("ikke gjort"), "{offline}");
+        assert!(share_failure(&failure(ShareFailureKind::Forbidden)).contains("tillater ikke"));
+        assert!(share_failure(&failure(ShareFailureKind::Unsupported)).contains("Nextcloud"));
+        assert!(share_failure(&failure(ShareFailureKind::Other)).contains("detail"));
+        assert_eq!(share_title("Jul"), "Del «Jul»");
+        assert_eq!(share_kind(PrincipalKind::Group), "Gruppe");
+    }
 }
