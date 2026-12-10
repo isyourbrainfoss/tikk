@@ -12,7 +12,7 @@ use gtk::{gio, glib};
 
 use crate::accounts::{self, GoaList};
 use crate::store::{Account, AccountKind, Store};
-use crate::sync::{self, Command, Event};
+use crate::sync::{self, Command, Event, SyncFailure, SyncReport, SyncScope};
 
 use super::accounts as accounts_ui;
 use super::list_page::{self, ListPage};
@@ -100,8 +100,6 @@ impl Window {
         lists_scroll.set_child(Some(&lists));
         let sidebar_overlay = gtk::Overlay::new();
         sidebar_overlay.set_child(Some(&lists_scroll));
-        chrome.sidebar_banner.set_valign(gtk::Align::Start);
-        sidebar_overlay.add_overlay(&chrome.sidebar_banner);
         let sidebar_toolbar = adw::ToolbarView::new();
         sidebar_toolbar.add_top_bar(&sidebar_header);
         sidebar_toolbar.set_content(Some(&sidebar_overlay));
@@ -169,6 +167,11 @@ impl Window {
 
         let holder = parts.clone_handle();
         *shell.borrow_mut() = Some(holder);
+
+        let ui = parts.clone_handle();
+        chrome
+            .content_banner
+            .connect_button_clicked(move |_| ui.show_issue_details());
 
         let ui = parts.clone_handle();
         lists.connect_row_selected(move |_, row| {
@@ -310,6 +313,8 @@ impl WindowParts {
             self.stack.set_visible_child_name("empty");
             self.set_content_heading(text::TASKS);
             self.list_page.show_list(None);
+            self.chrome.open_list.set(None);
+            self.chrome.render();
             return;
         }
         self.stack.set_visible_child_name("main");
@@ -319,7 +324,13 @@ impl WindowParts {
         }
         for list in &lists {
             let count = with_store(&self.store, |db| db.open_count(list.id).unwrap_or(0));
-            let row = self.sidebar_row(list.id, &list.display_name, count);
+            let failed = self
+                .chrome
+                .scope
+                .borrow()
+                .issue(list.id)
+                .map(|issue| issue.kind);
+            let row = self.sidebar_row(list, count, failed);
             self.lists.append(&row);
             if list.id == selected {
                 self.lists.select_row(Some(&row));
@@ -327,7 +338,14 @@ impl WindowParts {
         }
     }
 
-    fn sidebar_row(&self, list_id: i64, name: &str, count: i64) -> gtk::ListBoxRow {
+    fn sidebar_row(
+        &self,
+        list: &crate::store::List,
+        count: i64,
+        failed: Option<sync::FailureKind>,
+    ) -> gtk::ListBoxRow {
+        let list_id = list.id;
+        let name = list.display_name.as_str();
         let row = gtk::ListBoxRow::new();
         row.add_css_class("list-row");
         let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -336,10 +354,29 @@ impl WindowParts {
         let title = gtk::Label::new(Some(name));
         title.set_halign(gtk::Align::Start);
         title.add_css_class("sidebar-title");
-        let subtitle = gtk::Label::new(Some(&text::open_count(count)));
+        let subtitle_text = if list.read_only {
+            format!("{} · {}", text::open_count(count), text::READ_ONLY_BADGE)
+        } else {
+            text::open_count(count)
+        };
+        let subtitle = gtk::Label::new(Some(&subtitle_text));
         subtitle.set_halign(gtk::Align::Start);
         subtitle.add_css_class("dim-label");
-        labels.append(&title);
+        let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        title_line.append(&title);
+        if list.read_only {
+            let lock = gtk::Image::from_icon_name("changes-prevent-symbolic");
+            lock.add_css_class("dim-label");
+            lock.set_tooltip_text(Some(text::READ_ONLY_BADGE));
+            title_line.append(&lock);
+        }
+        if let Some(kind) = failed {
+            let warn = gtk::Image::from_icon_name("dialog-warning-symbolic");
+            warn.add_css_class("warning");
+            warn.set_tooltip_text(Some(text::issue_short(kind)));
+            title_line.append(&warn);
+        }
+        labels.append(&title_line);
         labels.append(&subtitle);
         let menu = gtk::Button::from_icon_name("view-more-symbolic");
         menu.add_css_class("flat");
@@ -369,6 +406,8 @@ impl WindowParts {
         };
         self.set_content_heading(&list.display_name);
         self.list_page.show_list(Some(list.id));
+        self.chrome.open_list.set(Some(list.id));
+        self.chrome.render();
         if !self.reloading.get() {
             self.remember_list(list.id);
         }
@@ -426,12 +465,14 @@ impl WindowParts {
         };
         let box_ = menu_box();
 
-        let ui = self.clone();
-        let pop = popover.clone();
-        box_.append(&menu_button(text::RENAME, move |_| {
-            pop.popdown();
-            ui.prompt_rename(list_id);
-        }));
+        if !list.read_only {
+            let ui = self.clone();
+            let pop = popover.clone();
+            box_.append(&menu_button(text::RENAME, move |_| {
+                pop.popdown();
+                ui.prompt_rename(list_id);
+            }));
+        }
 
         let show = gtk::CheckButton::with_label(text::SHOW_COMPLETED);
         let showing = if self.list_page.list_id() == Some(list_id) {
@@ -452,12 +493,14 @@ impl WindowParts {
         });
         box_.append(&show);
 
-        let ui = self.clone();
-        let pop = popover.clone();
-        box_.append(&menu_button(text::SORT_BY_STORE, move |_| {
-            pop.popdown();
-            ui.prompt_sort(list_id);
-        }));
+        if !list.read_only {
+            let ui = self.clone();
+            let pop = popover.clone();
+            box_.append(&menu_button(text::SORT_BY_STORE, move |_| {
+                pop.popdown();
+                ui.prompt_sort(list_id);
+            }));
+        }
 
         let ui = self.clone();
         let pop = popover.clone();
@@ -608,6 +651,7 @@ impl WindowParts {
                 with_store(&ui.store, |db| {
                     let _ = db.delete_list(id);
                 });
+                ui.chrome.scope.borrow_mut().forget(id);
                 ui.reload_lists(None);
             }
             dialog.close();
@@ -836,7 +880,6 @@ impl WindowParts {
             self.chrome.set_syncing(false);
             return;
         }
-        self.chrome.saw_error.set(false);
         self.chrome.preparing.set(true);
         self.chrome.set_syncing(true);
         let ui = self.clone();
@@ -880,7 +923,14 @@ impl WindowParts {
                         self.sync_again.set(true);
                     }
                 }
-                Err(err) => self.show_error(&err),
+                Err(err) => {
+                    // Only this account's lists show it. The rest sync on.
+                    let ids = self.account_list_ids(Some(account_id));
+                    self.chrome
+                        .scope
+                        .borrow_mut()
+                        .apply_failure(&ids, &SyncFailure::other(err));
+                }
             }
         }
         self.chrome.pending.set(started);
@@ -890,22 +940,37 @@ impl WindowParts {
     }
 
     fn poll_sync(&self) {
+        let mut handled = false;
         while let Ok(event) = self.sync_events.try_recv() {
+            handled = true;
+            let selected = self.current_list().or(self.list_page.list_id());
             match event {
-                Event::Finished { warnings } => {
-                    if warnings.is_empty() {
-                        if !self.chrome.saw_error.get() {
-                            self.chrome.mark_synced();
-                        }
-                    } else {
-                        self.show_error(&text::sync_failed(&warnings.join(" ")));
+                Event::Finished { account_id, report } => {
+                    let ids = self.account_list_ids(Some(account_id));
+                    let now = std::time::Instant::now();
+                    self.chrome
+                        .scope
+                        .borrow_mut()
+                        .apply_report(&ids, &report, now);
+                    if report.issues.is_empty() {
+                        self.chrome.last_ok.set(Some(now));
                     }
-                    let selected = self.current_list().or(self.list_page.list_id());
+                    self.announce_rejections(&report);
                     self.reload_lists(selected);
                 }
-                Event::Failed { message } => self.show_error(&text::sync_failed(&message)),
+                Event::Failed {
+                    account_id,
+                    failure,
+                } => {
+                    let ids = self.account_list_ids(account_id);
+                    self.chrome.scope.borrow_mut().apply_failure(&ids, &failure);
+                    self.reload_lists(selected);
+                }
             }
             self.chrome.settle_one();
+        }
+        if handled {
+            self.chrome.render();
         }
         if self.sync_again.take()
             && self.sync_commands.is_empty()
@@ -916,12 +981,73 @@ impl WindowParts {
         }
     }
 
+    /// The ids of an account's visible lists. `None` means every list.
+    fn account_list_ids(&self, account_id: Option<i64>) -> Vec<i64> {
+        with_store(&self.store, |db| {
+            db.lists()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|list| account_id.is_none() || list.account_id == account_id)
+                .map(|list| list.id)
+                .collect()
+        })
+    }
+
+    /// One toast for each change the server would not take and Tikk undid.
+    /// Past a few, one summary, so a long queue does not bury the screen.
+    fn announce_rejections(&self, report: &SyncReport) {
+        const MAX_TOASTS: usize = 4;
+        for rejection in report.rejections.iter().take(MAX_TOASTS) {
+            let list = with_store(&self.store, |db| {
+                db.list(rejection.list_id)
+                    .map(|list| list.display_name)
+                    .unwrap_or_default()
+            });
+            self.list_page.notify(&text::rejected(
+                &list,
+                &rejection.summary,
+                rejection.change,
+                rejection.reason,
+            ));
+        }
+        let more = report.rejections.len().saturating_sub(MAX_TOASTS);
+        if more > 0 {
+            self.list_page.notify(&text::more_rejected(more));
+        }
+    }
+
+    /// Non-sync messages. Sync problems belong to a list and use the scope.
     fn show_error(&self, message: &str) {
-        self.chrome.show_error(message);
+        self.list_page.notify(message);
+    }
+
+    fn show_issue_details(&self) {
+        let Some(list_id) = self.chrome.open_list.get() else {
+            return;
+        };
+        let Some(issue) = self.chrome.scope.borrow().issue(list_id).cloned() else {
+            return;
+        };
+        let name = with_store(&self.store, |db| {
+            db.list(list_id)
+                .map(|list| list.display_name)
+                .unwrap_or_default()
+        });
+        let body = format!("{name}\n\n{}", issue.details_text());
+        let dialog = adw::AlertDialog::new(Some(text::SYNC_DETAILS_TITLE), Some(&body));
+        dialog.add_response("close", text::DISMISS);
+        dialog.set_default_response(Some("close"));
+        let ui = self.clone();
+        dialog.connect_response(None, move |dialog, _| {
+            ui.chrome.scope.borrow_mut().dismiss(list_id);
+            ui.chrome.render();
+            dialog.close();
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn refresh_sync_age(&self) {
-        self.chrome.refresh_age();
+        self.chrome.render();
     }
 
     fn select_named(&self, name: &str) {
@@ -1038,9 +1164,20 @@ impl WindowParts {
             }
             "syncing" => self.chrome.set_syncing(true),
             "synced" => self.chrome.mark_synced(),
-            "error" => self
-                .chrome
-                .show_error(&text::sync_failed("ingen kontakt med serveren")),
+            "error" => {
+                // One list failing. The other lists keep their own state.
+                if let Some(id) = self.list_page.list_id() {
+                    self.chrome.scope.borrow_mut().apply_failure(
+                        &[id],
+                        &SyncFailure {
+                            kind: sync::FailureKind::Unreachable,
+                            detail: "error trying to connect: no route to host".into(),
+                        },
+                    );
+                    self.reload_lists(Some(id));
+                }
+                self.chrome.render();
+            }
             "menu" => self.content_menu.popup(),
             "settings" => self.open_settings(),
             "" => {}
@@ -1276,13 +1413,15 @@ struct SyncChrome {
     sidebar_angle: Rc<Cell<f32>>,
     content_angle: Rc<Cell<f32>>,
     spin_timer: Rc<RefCell<Option<glib::SourceId>>>,
-    sidebar_banner: adw::Banner,
     content_banner: adw::Banner,
     pending: Rc<Cell<u32>>,
     preparing: Rc<Cell<bool>>,
-    saw_error: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     last_ok: Rc<Cell<Option<std::time::Instant>>>,
+    /// What went wrong, per list.
+    scope: Rc<RefCell<SyncScope>>,
+    /// The list on screen. The content header shows only this list's state.
+    open_list: Rc<Cell<Option<i64>>>,
 }
 
 impl SyncChrome {
@@ -1302,13 +1441,13 @@ impl SyncChrome {
             sidebar_angle,
             content_angle,
             spin_timer: Rc::new(RefCell::new(None)),
-            sidebar_banner: status_banner(),
             content_banner: status_banner(),
             pending: Rc::new(Cell::new(0)),
             preparing: Rc::new(Cell::new(false)),
-            saw_error: Rc::new(Cell::new(false)),
             syncing: Rc::new(Cell::new(false)),
             last_ok: Rc::new(Cell::new(None)),
+            scope: Rc::new(RefCell::new(SyncScope::default())),
+            open_list: Rc::new(Cell::new(None)),
         }
     }
 
@@ -1319,11 +1458,13 @@ impl SyncChrome {
             spinner.queue_draw();
         }
         if active {
-            self.saw_error.set(false);
             self.set_status(text::SYNCING, false);
             self.spin();
-        } else if let Some(id) = self.spin_timer.borrow_mut().take() {
-            id.remove();
+        } else {
+            if let Some(id) = self.spin_timer.borrow_mut().take() {
+                id.remove();
+            }
+            self.render();
         }
     }
 
@@ -1346,44 +1487,60 @@ impl SyncChrome {
         *self.spin_timer.borrow_mut() = Some(id);
     }
 
-    fn show_error(&self, message: &str) {
-        self.saw_error.set(true);
-        self.set_status(message, true);
-        for banner in [&self.sidebar_banner, &self.content_banner] {
-            banner.set_title(message);
-            banner.set_revealed(true);
+    /// Draw the status lines from the per-list state. The list overview shows
+    /// how many lists failed. The open list's header shows that list's own
+    /// state, and a failure in another list never reaches it.
+    fn render(&self) {
+        if self.syncing.get() {
+            return;
+        }
+        let scope = self.scope.borrow();
+        let failing = scope.failing();
+        if failing > 0 {
+            set_label(&self.sidebar_status, &text::lists_failed(failing), true);
+        } else if let Some(at) = self.last_ok.get() {
+            set_label(
+                &self.sidebar_status,
+                &text::synced_ago(at.elapsed().as_secs()),
+                false,
+            );
+        } else {
+            set_label(&self.sidebar_status, "", false);
+        }
+
+        let open = self.open_list.get();
+        if let Some(id) = open
+            && let Some(issue) = scope.issue(id)
+        {
+            let short = text::issue_short(issue.kind);
+            set_label(&self.content_status, short, true);
+            self.content_banner.set_title(short);
+            self.content_banner
+                .set_revealed(scope.banner_issue(id).is_some());
+            return;
+        }
+        self.content_banner.set_revealed(false);
+        let own = open
+            .and_then(|id| scope.synced_at(id))
+            .or(self.last_ok.get());
+        match own {
+            Some(at) => set_label(
+                &self.content_status,
+                &text::synced_ago(at.elapsed().as_secs()),
+                false,
+            ),
+            None => set_label(&self.content_status, "", false),
         }
     }
 
     fn mark_synced(&self) {
-        self.saw_error.set(false);
         self.last_ok.set(Some(std::time::Instant::now()));
-        self.set_status(text::SYNCED_NOW, false);
-        self.sidebar_banner.set_revealed(false);
-        self.content_banner.set_revealed(false);
-    }
-
-    fn refresh_age(&self) {
-        if self.syncing.get() || self.saw_error.get() {
-            return;
-        }
-        let Some(at) = self.last_ok.get() else {
-            return;
-        };
-        self.set_status(&text::synced_ago(at.elapsed().as_secs()), false);
+        self.render();
     }
 
     fn set_status(&self, message: &str, error: bool) {
         for label in [&self.sidebar_status, &self.content_status] {
-            label.set_text(message);
-            label.set_tooltip_text(Some(message));
-            if error {
-                label.add_css_class("error");
-                label.remove_css_class("dim-label");
-            } else {
-                label.remove_css_class("error");
-                label.add_css_class("dim-label");
-            }
+            set_label(label, message, error);
         }
     }
 
@@ -1471,12 +1628,24 @@ fn heading(
     (root, title, status, spinner, angle)
 }
 
+fn set_label(label: &gtk::Label, message: &str, error: bool) {
+    label.set_text(message);
+    label.set_tooltip_text(Some(message));
+    if error {
+        label.add_css_class("error");
+        label.remove_css_class("dim-label");
+    } else {
+        label.remove_css_class("error");
+        label.add_css_class("dim-label");
+    }
+}
+
+/// The short line for the open list. The button opens the full text.
 fn status_banner() -> adw::Banner {
     let banner = adw::Banner::new("");
     banner.set_use_markup(false);
     banner.set_revealed(false);
-    banner.set_button_label(Some(text::DISMISS));
-    banner.connect_button_clicked(|banner| banner.set_revealed(false));
+    banner.set_button_label(Some(text::DETAILS));
     banner
 }
 

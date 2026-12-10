@@ -104,6 +104,25 @@ pub fn after_412(tombstone: bool, remote_found: bool) -> Conflict412 {
     }
 }
 
+/// How a failed PUT or DELETE is handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFailure {
+    /// 403, 404 or 405. Final. Undo the local change; never retry it.
+    Refused(u16),
+    /// 412. Refetch, merge once, and fall back to the server copy.
+    Conflict,
+    /// Network or server trouble. The change stays queued for the next sync.
+    Transient,
+}
+
+pub fn classify_write_failure(status: Option<u16>) -> WriteFailure {
+    match status {
+        Some(code @ 403..=405) => WriteFailure::Refused(code),
+        Some(412) => WriteFailure::Conflict,
+        _ => WriteFailure::Transient,
+    }
+}
+
 /// 403 and 409 mean the stored sync-token is unusable. Fall back to a full
 /// listing. libdav only promotes a 403 whose body cites `DAV:valid-sync-token`;
 /// a bare 403 or a 409 still needs the same fallback.
@@ -164,6 +183,20 @@ mod tests {
         assert_eq!(after_412(false, false), Conflict412::Recreate);
         assert_eq!(after_412(true, true), Conflict412::AdoptRemote);
         assert_eq!(after_412(true, false), Conflict412::AlreadyGone);
+    }
+
+    #[test]
+    fn failed_writes_are_final_conflicts_or_transient() {
+        for code in [403, 404, 405] {
+            assert_eq!(
+                classify_write_failure(Some(code)),
+                WriteFailure::Refused(code)
+            );
+        }
+        assert_eq!(classify_write_failure(Some(412)), WriteFailure::Conflict);
+        for status in [None, Some(401), Some(409), Some(500), Some(503)] {
+            assert_eq!(classify_write_failure(status), WriteFailure::Transient);
+        }
     }
 
     #[test]

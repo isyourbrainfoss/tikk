@@ -82,7 +82,8 @@ jobs:
           name: tikk-${{ matrix.arch }}
           path: io.github.isyourbrainfoss.Tikk-${{ matrix.arch }}.flatpak*
 
-  # Optional. A Nextcloud container, then the ignored CalDAV round trip.
+  # Optional. A Nextcloud container, then the ignored CalDAV round trip and the
+  # read-only share test (a second user gets one list read-only).
   # Dummy credentials exist only inside this job.
   nextcloud:
     runs-on: ubuntu-24.04
@@ -118,6 +119,29 @@ jobs:
           echo "nextcloud did not become ready" >&2
           curl -sS http://127.0.0.1:8080/status.php || true
           exit 1
+      - name: Share a task list read-only with a second user
+        # Dummy credentials that exist only inside this job. Nextcloud answers a PUT into
+        # a read-only share with 404, which is the case the sync must not retry.
+        run: |
+          set -euo pipefail
+          base=http://127.0.0.1:8080
+          curl -fsS -u tikk:tikk -H 'OCS-APIRequest: true' -X POST "$base/ocs/v2.php/cloud/users" \
+            -d userid=bob -d password='Bob-Tikk-ro-share-7Qx2Lm9Kd4' -o /dev/null
+          dav="$base/remote.php/dav/calendars/tikk/tikk-ro"
+          curl -fsS -u tikk:tikk -X MKCALENDAR "$dav/" -H 'Content-Type: application/xml' --data \
+            '<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>tikk-ro</d:displayname><c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>'
+          printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ci//EN\r\nBEGIN:VTODO\r\nUID:seed@ci\r\nDTSTAMP:20261201T100000Z\r\nSUMMARY:Pakke inn gaver\r\nEND:VTODO\r\nEND:VCALENDAR\r\n' \
+            | curl -fsS -u tikk:tikk -X PUT "$dav/seed.ics" -H 'Content-Type: text/calendar' --data-binary @- -o /dev/null
+          # No <o:read-write/>: the share is read-only.
+          curl -fsS -u tikk:tikk -X POST "$dav" -H 'Content-Type: application/xml; charset=utf-8' --data \
+            '<?xml version="1.0" encoding="utf-8"?><o:share xmlns:d="DAV:" xmlns:o="http://owncloud.org/ns"><o:set><d:href>principal:principals/users/bob</d:href><o:summary>ci</o:summary></o:set></o:share>' \
+            -o /dev/null
+          # What bob sees, for the log.
+          curl -sS -u bob:'Bob-Tikk-ro-share-7Qx2Lm9Kd4' -X PROPFIND "$base/remote.php/dav/calendars/bob/" -H 'Depth: 1' \
+            --data '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:current-user-privilege-set/></d:prop></d:propfind>' | head -c 3000 || true
+          echo "TIKK_IT_RO_USER=bob" >> "$GITHUB_ENV"
+          echo "TIKK_IT_RO_PASSWORD=Bob-Tikk-ro-share-7Qx2Lm9Kd4" >> "$GITHUB_ENV"
+          echo "TIKK_IT_RO_LIST=tikk-ro" >> "$GITHUB_ENV"
       - name: CalDAV round trip
         env:
           TIKK_IT_URL: http://127.0.0.1:8080/remote.php/dav

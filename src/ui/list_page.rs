@@ -55,6 +55,8 @@ struct State {
     rows: Vec<LiveRow>,
     show_completed: bool,
     view: ListView,
+    /// The server lets this user read the list but not write it.
+    read_only: bool,
 }
 
 #[derive(Clone)]
@@ -69,6 +71,8 @@ pub struct ListPage {
     spacer: gtk::Box,
     quick_top: gtk::Entry,
     quick_bottom: gtk::Entry,
+    note_top: gtk::Box,
+    note_bottom: gtk::Box,
     state: Rc<RefCell<State>>,
 }
 
@@ -111,10 +115,14 @@ impl ListPage {
 
         let quick_top = quick_add::entry(text::ADD_TASK);
         let quick_bottom = quick_add::entry(text::ADD_TASK);
+        let note_top = read_only_note();
+        let note_bottom = read_only_note();
         let top_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         top_bar.append(&quick_top);
+        top_bar.append(&note_top);
         let bottom_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
         bottom_bar.append(&quick_bottom);
+        bottom_bar.append(&note_bottom);
         bottom_bar.set_visible(false);
 
         let page = Self {
@@ -128,6 +136,8 @@ impl ListPage {
             spacer,
             quick_top,
             quick_bottom,
+            note_top,
+            note_bottom,
             state: Rc::new(RefCell::new(State {
                 store,
                 list_id: None,
@@ -140,6 +150,7 @@ impl ListPage {
                 rows: Vec::new(),
                 show_completed: false,
                 view: ListView::manual(false),
+                read_only: false,
             })),
         };
         let created = page.clone();
@@ -162,6 +173,45 @@ impl ListPage {
 
     pub fn view(&self) -> ListView {
         self.state.borrow().view
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.state.borrow().read_only
+    }
+
+    /// A toast that does not touch a pending undo.
+    pub fn notify(&self, title: &str) {
+        let overlay = self.state.borrow().overlay.clone();
+        // A custom title wraps. The plain title is cut at one line, and these
+        // messages carry an item name and the reason.
+        let label = gtk::Label::builder()
+            .label(title)
+            .wrap(true)
+            .max_width_chars(34)
+            .build();
+        let toast = adw::Toast::new("");
+        toast.set_custom_title(Some(&label));
+        overlay.add_toast(toast);
+    }
+
+    /// Writes are blocked on a read-only list. UI hides the controls, so this
+    /// only catches a path that was missed, and says why.
+    fn blocked(&self) -> bool {
+        if !self.is_read_only() {
+            return false;
+        }
+        self.notify(text::READ_ONLY_NOTE);
+        true
+    }
+
+    fn apply_read_only(&self) {
+        let read_only = self.is_read_only();
+        for entry in [&self.quick_top, &self.quick_bottom] {
+            entry.set_visible(!read_only);
+        }
+        for note in [&self.note_top, &self.note_bottom] {
+            note.set_visible(read_only);
+        }
     }
 
     /// Show the open list another way. The choice is saved for this list
@@ -211,6 +261,9 @@ impl ListPage {
     }
 
     pub fn sort_by_store(&self, store_name: &str) {
+        if self.blocked() {
+            return;
+        }
         self.finish_pending(false);
         let Some(list_id) = self.list_id() else {
             return;
@@ -349,7 +402,7 @@ impl ListPage {
 
     fn add_from(&self, entry: &gtk::Entry) {
         let text = entry.text().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() || self.blocked() {
             return;
         }
         let Some(list_id) = self.list_id() else {
@@ -405,6 +458,10 @@ impl ListPage {
     }
 
     fn begin_check(&self, id: i64) {
+        if self.blocked() {
+            self.rebuild_preserving();
+            return;
+        }
         self.finish_pending(false);
         let store = self.state.borrow().store.clone();
         let task = with_store(&store, |db| db.task(id).ok());
@@ -461,6 +518,9 @@ impl ListPage {
     }
 
     fn begin_delete(&self, id: i64) {
+        if self.blocked() {
+            return;
+        }
         self.finish_pending(false);
         let name = {
             let store = self.state.borrow().store.clone();
@@ -645,14 +705,19 @@ impl ListPage {
             return;
         };
         let store = self.state.borrow().store.clone();
-        let (show, list_view) = with_store(&store, |db| {
+        let (show, list_view, read_only) = with_store(&store, |db| {
             let list = db.list(list_id).ok();
             let show = list.as_ref().is_some_and(|list| list.show_completed);
-            (show, saved_view(db, list_id))
+            let read_only = list.as_ref().is_some_and(|list| list.read_only);
+            (show, saved_view(db, list_id), read_only)
         });
-        let mut state = self.state.borrow_mut();
-        state.show_completed = show;
-        state.view = list_view;
+        {
+            let mut state = self.state.borrow_mut();
+            state.show_completed = show;
+            state.view = list_view;
+            state.read_only = read_only;
+        }
+        self.apply_read_only();
     }
 
     fn rebuild_preserving(&self) {
@@ -769,6 +834,7 @@ impl ListPage {
                 has_children: spec.has_children,
                 expanded: spec.expanded,
                 reorder: self.state.borrow().view.sort == view::SortMode::Manual,
+                read_only: self.state.borrow().read_only,
             },
             RowActions {
                 toggle,
@@ -792,11 +858,17 @@ impl ListPage {
             page.handle_drop(source, target, y, height);
             true
         });
-        widgets.row.add_controller(drop);
+        if !self.state.borrow().read_only {
+            widgets.row.add_controller(drop);
+        }
         widgets
     }
 
     fn on_toggle(&self, id: i64, active: bool) {
+        if self.blocked() {
+            self.rebuild_preserving();
+            return;
+        }
         let stored_closed = {
             let store = self.state.borrow().store.clone();
             with_store(&store, |db| {
@@ -848,6 +920,9 @@ impl ListPage {
     }
 
     fn add_subtask(&self, parent_id: i64, summary: &str) {
+        if self.blocked() {
+            return;
+        }
         let Some(list_id) = self.list_id() else {
             return;
         };
@@ -874,6 +949,9 @@ impl ListPage {
     }
 
     fn move_task(&self, id: i64, delta: isize) {
+        if self.blocked() {
+            return;
+        }
         let Some(list_id) = self.list_id() else {
             return;
         };
@@ -905,6 +983,9 @@ impl ListPage {
     }
 
     fn handle_drop(&self, source: i64, target: i64, y: f64, height: f64) {
+        if self.blocked() {
+            return;
+        }
         if source == target {
             return;
         }
@@ -992,6 +1073,9 @@ impl ListPage {
     }
 
     fn prompt_rename_task(&self, id: i64) {
+        if self.blocked() {
+            return;
+        }
         let store = self.state.borrow().store.clone();
         let Some(summary) = with_store(&store, |db| db.task(id).ok().map(|task| task.summary))
         else {
@@ -1027,6 +1111,9 @@ impl ListPage {
     }
 
     fn prompt_category(&self, id: i64) {
+        if self.blocked() {
+            return;
+        }
         let Some(list_id) = self.list_id() else {
             return;
         };
@@ -1302,6 +1389,22 @@ struct Shown {
     checked: bool,
     has_children: bool,
     expanded: bool,
+}
+
+/// The line that replaces quick add on a list shared read-only.
+fn read_only_note() -> gtk::Box {
+    let note = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    note.add_css_class("read-only-note");
+    note.set_visible(false);
+    let icon = gtk::Image::from_icon_name("changes-prevent-symbolic");
+    icon.set_valign(gtk::Align::Center);
+    let label = gtk::Label::new(Some(text::READ_ONLY_NOTE));
+    label.set_wrap(true);
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    note.append(&icon);
+    note.append(&label);
+    note
 }
 
 fn section_row(title: &str) -> gtk::ListBoxRow {

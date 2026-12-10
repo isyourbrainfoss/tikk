@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::ics;
 use crate::view::ListView;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Seconds between automatic syncs. Zero means manual.
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 300;
@@ -86,6 +86,25 @@ pub struct List {
     pub show_completed: bool,
     /// Last store layout used by Sort by store, if any.
     pub store_name: Option<String>,
+    /// The server says this account may only read the list (a calendar shared
+    /// read-only). Learned in discovery; never edited from the UI.
+    pub read_only: bool,
+}
+
+/// What a rolled-back local change was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Edited,
+    Deleted,
+}
+
+/// One local change that was taken back instead of being pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolledBack {
+    pub list_id: i64,
+    pub summary: String,
+    pub change: ChangeKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,6 +446,21 @@ impl Store {
             )
             .map_err(db_err)?;
         Ok(())
+    }
+
+    pub fn set_list_read_only(&self, id: i64, read_only: bool) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE lists SET read_only = ?1 WHERE id = ?2",
+                params![i64::from(read_only), id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Forget the sync token, so the next sync lists the whole collection.
+    pub fn reset_list_sync(&self, id: i64) -> Result<(), StoreError> {
+        self.set_list_sync(id, None, None)
     }
 
     pub fn set_show_completed(&self, id: i64, show: bool) -> Result<(), StoreError> {
@@ -807,6 +841,22 @@ impl Store {
         Ok(rows)
     }
 
+    #[cfg(test)]
+    pub(crate) fn dirty_tasks_all(&self) -> Result<Vec<Task>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {TASK_COLS} FROM tasks WHERE tasks.dirty = 1 ORDER BY tasks.id"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], map_task)
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
     pub fn set_summary(&self, id: i64, summary: &str) -> Result<(), StoreError> {
         let task = self.task(id)?;
         let raw = ics::set_summary(&task.raw_ics, summary, &ics::stamp_now())?;
@@ -898,6 +948,94 @@ impl Store {
                 "UPDATE tasks SET href = ?1, etag = ?2, base_ics = raw_ics, dirty = 0, tombstone = 0
                  WHERE id = ?3",
                 params![href, etag, id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Take back one local change that the server refused, and drop it from
+    /// the push queue.
+    ///
+    /// - A task the server never had is removed.
+    /// - A deleted task comes back, as the server still has it.
+    /// - An edited task returns to the text of the last sync (`base_ics`).
+    ///
+    /// Returns what the change was, or `None` when the task has nothing pending.
+    pub fn roll_back_task(&self, id: i64) -> Result<Option<RolledBack>, StoreError> {
+        let task = self.task(id)?;
+        if !task.dirty && !task.tombstone {
+            return Ok(None);
+        }
+        let summary = task.summary.clone();
+        let list_id = task.list_id;
+        let on_server = task.etag.is_some() && task.href.is_some();
+        let change = if !on_server {
+            self.remove_task(id)?;
+            ChangeKind::Added
+        } else {
+            let change = if task.tombstone {
+                ChangeKind::Deleted
+            } else {
+                ChangeKind::Edited
+            };
+            match task.base_ics.as_deref() {
+                Some(base) => self.restore_clean(id, base)?,
+                None => {
+                    // No copy of the server text to go back to. Drop the row
+                    // and make the next sync list the collection again.
+                    self.remove_task(id)?;
+                    self.reset_list_sync(list_id)?;
+                }
+            }
+            change
+        };
+        Ok(Some(RolledBack {
+            list_id,
+            summary,
+            change,
+        }))
+    }
+
+    /// Roll back every pending change in a list. Used for a list the server
+    /// will not let us write, which also recovers changes queued before Tikk
+    /// knew that.
+    pub fn roll_back_list(&self, list_id: i64) -> Result<Vec<RolledBack>, StoreError> {
+        let pending: Vec<i64> = self
+            .tasks_including_tombstones(list_id)?
+            .into_iter()
+            .filter(|task| task.dirty || task.tombstone)
+            .map(|task| task.id)
+            .collect();
+        let mut out = Vec::new();
+        for id in pending {
+            if let Some(done) = self.roll_back_task(id)? {
+                out.push(done);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Put `raw` back as the clean text of a task that stays on the server.
+    fn restore_clean(&self, id: i64, raw: &str) -> Result<(), StoreError> {
+        let cols = columns(raw)?;
+        self.conn
+            .execute(
+                "UPDATE tasks SET raw_ics = ?1, base_ics = ?1, summary = ?2, status = ?3,
+                 completed = ?4, parent_uid = ?5, sort_order = ?6, created = ?7,
+                 last_modified = ?8, due = ?9, dirty = 0, tombstone = 0
+                 WHERE id = ?10",
+                params![
+                    raw,
+                    cols.summary,
+                    cols.status,
+                    cols.completed,
+                    cols.parent_uid,
+                    cols.sort_order,
+                    cols.created,
+                    cols.last_modified,
+                    cols.due,
+                    id
+                ],
             )
             .map_err(db_err)?;
         Ok(())
@@ -1127,6 +1265,16 @@ impl Store {
                 )
                 .map_err(db_err)?;
         }
+        if self.user_version()? < 4 {
+            // A list the server lets us read but not write. Existing rows stay
+            // writable until discovery says otherwise.
+            self.conn
+                .execute_batch(
+                    "ALTER TABLE lists ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+                     PRAGMA user_version = 4;",
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 
@@ -1219,7 +1367,7 @@ impl Store {
     }
 }
 
-const LIST_COLS: &str = "id, account_id, href, display_name, color, sync_token, ctag, deleted, show_completed, store_name";
+const LIST_COLS: &str = "id, account_id, href, display_name, color, sync_token, ctag, deleted, show_completed, store_name, read_only";
 
 const TASK_COLS: &str = "tasks.id, tasks.uid, tasks.list_id, tasks.href, tasks.etag, tasks.raw_ics,
     tasks.base_ics, tasks.summary, tasks.status, tasks.completed, tasks.parent_uid, tasks.sort_order,
@@ -1291,6 +1439,7 @@ fn map_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
 fn map_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
     let deleted: i64 = row.get(7)?;
     let show_completed: i64 = row.get(8)?;
+    let read_only: i64 = row.get(10)?;
     Ok(List {
         id: row.get(0)?,
         account_id: row.get(1)?,
@@ -1302,6 +1451,7 @@ fn map_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
         deleted: deleted != 0,
         show_completed: show_completed != 0,
         store_name: row.get(9)?,
+        read_only: read_only != 0,
     })
 }
 
@@ -1352,7 +1502,7 @@ mod tests {
     #[test]
     fn schema_has_no_password_and_is_versioned() {
         let store = Store::open_memory().unwrap();
-        assert_eq!(store.user_version().unwrap(), 3);
+        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(
             store.sync_interval_secs().unwrap(),
             DEFAULT_SYNC_INTERVAL_SECS
@@ -1547,7 +1697,7 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.user_version().unwrap(), 3);
+        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
         assert!(!store.lists().unwrap()[0].show_completed);
         assert!(store.layout_by_name("Coop Mega").unwrap().is_some());
@@ -1621,7 +1771,7 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.user_version().unwrap(), 3);
+        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
         assert_eq!(store.sync_interval_secs().unwrap(), 300);
         store.set_sync_interval_secs(60).unwrap();
@@ -1634,6 +1784,172 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(store.sync_interval_secs().unwrap(), 0);
         assert_eq!(store.lists().unwrap()[0].display_name, "Handleliste");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A task the server has: created, then marked as synced with an etag.
+    fn synced_task(store: &Store, list: i64, summary: &str) -> Task {
+        let task = store.create_task(list, summary, None, Some(0)).unwrap();
+        store
+            .mark_synced(task.id, &format!("/cal/{}.ics", task.uid), "\"e1\"")
+            .unwrap();
+        store.task(task.id).unwrap()
+    }
+
+    #[test]
+    fn a_new_list_is_writable_until_the_server_says_otherwise() {
+        let store = Store::open_memory().unwrap();
+        let id = store.create_list("Handleliste", None).unwrap();
+        assert!(!store.list(id).unwrap().read_only);
+        store.set_list_read_only(id, true).unwrap();
+        assert!(store.list(id).unwrap().read_only);
+        store.set_list_read_only(id, false).unwrap();
+        assert!(!store.list(id).unwrap().read_only);
+    }
+
+    #[test]
+    fn rolling_back_an_added_item_removes_it() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Juleliste", None).unwrap();
+        let task = store.create_task(list, "Gaver", None, Some(0)).unwrap();
+        let done = store.roll_back_task(task.id).unwrap().unwrap();
+        assert_eq!(done.change, ChangeKind::Added);
+        assert_eq!(done.summary, "Gaver");
+        assert!(store.tasks_including_tombstones(list).unwrap().is_empty());
+        assert!(store.dirty_tasks_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rolling_back_an_edit_restores_the_text_of_the_last_sync() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Juleliste", None).unwrap();
+        let task = synced_task(&store, list, "Gaver");
+        store.set_summary(task.id, "Gaver og kort").unwrap();
+        store.set_completed(task.id, true).unwrap();
+        assert!(store.task(task.id).unwrap().dirty);
+        let done = store.roll_back_task(task.id).unwrap().unwrap();
+        assert_eq!(done.change, ChangeKind::Edited);
+        let back = store.task(task.id).unwrap();
+        assert_eq!(back.summary, "Gaver");
+        assert!(!back.completed);
+        assert!(!back.dirty && !back.tombstone);
+        assert_eq!(back.etag.as_deref(), Some("\"e1\""), "server identity kept");
+    }
+
+    #[test]
+    fn rolling_back_a_delete_brings_the_item_back() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Juleliste", None).unwrap();
+        let task = synced_task(&store, list, "Gaver");
+        store.tombstone(task.id).unwrap();
+        assert!(store.tasks(list).unwrap().is_empty());
+        let done = store.roll_back_task(task.id).unwrap().unwrap();
+        assert_eq!(done.change, ChangeKind::Deleted);
+        assert_eq!(store.tasks(list).unwrap().len(), 1);
+        assert!(!store.task(task.id).unwrap().dirty);
+    }
+
+    #[test]
+    fn a_clean_task_has_nothing_to_roll_back() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Juleliste", None).unwrap();
+        let task = synced_task(&store, list, "Gaver");
+        assert_eq!(store.roll_back_task(task.id).unwrap(), None);
+    }
+
+    #[test]
+    fn rolling_back_without_a_server_copy_asks_for_a_full_listing() {
+        let store = Store::open_memory().unwrap();
+        let list = store.create_list("Juleliste", None).unwrap();
+        store
+            .set_list_sync(list, Some("tok"), Some("ctag"))
+            .unwrap();
+        let task = synced_task(&store, list, "Gaver");
+        store.set_summary(task.id, "Ny").unwrap();
+        // Lose the base text. Only a very old row looks like this.
+        store
+            .conn
+            .execute("UPDATE tasks SET base_ics = NULL WHERE id = ?1", [task.id])
+            .unwrap();
+        store.roll_back_task(task.id).unwrap().unwrap();
+        assert!(store.tasks_including_tombstones(list).unwrap().is_empty());
+        let list = store.list(list).unwrap();
+        assert!(list.sync_token.is_none() && list.ctag.is_none());
+    }
+
+    #[test]
+    fn rolling_back_a_list_clears_the_whole_queue_and_nothing_else() {
+        let store = Store::open_memory().unwrap();
+        let shared = store.create_list("Juleliste (Martine)", None).unwrap();
+        let mine = store.create_list("Handleliste", None).unwrap();
+        let kept = synced_task(&store, shared, "Gaver");
+        store.create_task(shared, "Pynt", None, Some(1)).unwrap();
+        let edited = synced_task(&store, shared, "Kort");
+        store.set_summary(edited.id, "Kort og tape").unwrap();
+        let own = store.create_task(mine, "Melk", None, Some(0)).unwrap();
+        let done = store.roll_back_list(shared).unwrap();
+        assert_eq!(done.len(), 2);
+        assert!(store.task(kept.id).is_ok());
+        assert_eq!(store.task(edited.id).unwrap().summary, "Kort");
+        assert!(
+            store.task(own.id).unwrap().dirty,
+            "other lists are untouched"
+        );
+    }
+
+    #[test]
+    fn version_three_with_a_stuck_item_upgrades_and_can_be_recovered() {
+        // A 0.4.0 database: an item added to a read-only share is still queued.
+        let dir = std::env::temp_dir().join(format!("tikk-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tikk.db");
+        {
+            let store = Store::open(&path).unwrap();
+            let account = store
+                .create_account(
+                    AccountKind::Manual,
+                    None,
+                    Some("https://x"),
+                    Some("k"),
+                    None,
+                )
+                .unwrap();
+            let list = store
+                .upsert_remote_list(
+                    account,
+                    "/cal/juleliste_shared_by_martine/",
+                    "Juleliste",
+                    None,
+                )
+                .unwrap();
+            store.create_task(list, "Gaver", None, Some(0)).unwrap();
+            drop(store);
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            // Put the file back at schema 3, without the new column.
+            conn.execute_batch("ALTER TABLE lists DROP COLUMN read_only; PRAGMA user_version = 3;")
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
+        let list = store.lists().unwrap().remove(0);
+        assert!(!list.read_only, "existing lists start out writable");
+        assert_eq!(store.tasks(list.id).unwrap().len(), 1);
+        assert_eq!(
+            store.dirty_tasks_all().unwrap().len(),
+            1,
+            "the poisoned entry"
+        );
+        // The next sync learns the list is read-only and takes the item back.
+        store.set_list_read_only(list.id, true).unwrap();
+        let undone = store.roll_back_list(list.id).unwrap();
+        assert_eq!(undone.len(), 1);
+        assert_eq!(undone[0].summary, "Gaver");
+        assert!(
+            store
+                .tasks_including_tombstones(list.id)
+                .unwrap()
+                .is_empty()
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -2045,6 +2045,7 @@ dependencies = [
  "libadwaita",
  "libdav",
  "oo7",
+ "roxmltree",
  "rusqlite",
  "tokio",
  "tower-http",

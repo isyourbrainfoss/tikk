@@ -17,6 +17,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 icalendar = "0.17"
 uuid = { version = "1", features = ["v4"] }
 libdav = "0.11"
+roxmltree = "0.21"
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "io-util"] }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }

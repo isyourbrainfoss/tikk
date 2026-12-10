@@ -3,6 +3,9 @@
 //! quoted so a title that looks like the rest of the sentence stays distinct.
 //! Code, comments, and docs stay in English.
 
+use crate::store::ChangeKind;
+use crate::sync::{FailureKind, RejectReason};
+
 pub const UNDO: &str = "Angre";
 pub const ADD_TASK: &str = "Legg til en oppgave";
 pub const ADD_SUBTASK: &str = "Legg til en underoppgave";
@@ -158,8 +161,60 @@ pub fn keyring_failed(err: &str) -> String {
     format!("Kunne ikke lagre apppassordet i nøkkelringen: {err}")
 }
 
-pub fn sync_failed(detail: &str) -> String {
-    format!("Synkroniseringen mislyktes: {detail}")
+pub const READ_ONLY_NOTE: &str = "Denne listen er delt med deg som skrivebeskyttet";
+pub const READ_ONLY_BADGE: &str = "Skrivebeskyttet";
+pub const READ_ONLY_TOOLTIP: &str = "Listen er skrivebeskyttet";
+pub const DETAILS: &str = "Detaljer";
+pub const SYNC_DETAILS_TITLE: &str = "Synkroniseringen mislyktes";
+
+/// One short line for a list that failed to sync. The full text is behind
+/// the details button.
+pub fn issue_short(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::Unreachable => "Ingen kontakt med serveren",
+        FailureKind::Auth => "Innloggingen ble avvist",
+        FailureKind::Server => "Serveren svarte med feil",
+        FailureKind::Other => "Synkroniseringen mislyktes",
+    }
+}
+
+pub fn lists_failed(count: usize) -> String {
+    if count == 1 {
+        "1 liste feilet".to_string()
+    } else {
+        format!("{count} lister feilet")
+    }
+}
+
+pub fn more_rejected(count: usize) -> String {
+    format!("{count} endringer til ble angret fordi serveren avviste dem")
+}
+
+/// One toast for one change that was taken back. No undo: it is already undone.
+pub fn rejected(list: &str, item: &str, change: ChangeKind, reason: RejectReason) -> String {
+    match (reason, change) {
+        (RejectReason::ReadOnly, ChangeKind::Added) => {
+            format!("«{item}» ble ikke lagret. «{list}» er skrivebeskyttet.")
+        }
+        (RejectReason::ReadOnly, ChangeKind::Edited) => {
+            format!("Endringen i «{item}» ble ikke lagret. «{list}» er skrivebeskyttet.")
+        }
+        (RejectReason::ReadOnly, ChangeKind::Deleted) => {
+            format!("«{item}» ble ikke slettet. «{list}» er skrivebeskyttet.")
+        }
+        (RejectReason::Refused(code), ChangeKind::Added) => {
+            format!("Serveren tok ikke imot «{item}» ({code}). Den er fjernet igjen.")
+        }
+        (RejectReason::Refused(code), ChangeKind::Edited) => {
+            format!("Serveren avviste endringen i «{item}» ({code}). Endringen er angret.")
+        }
+        (RejectReason::Refused(code), ChangeKind::Deleted) => {
+            format!("Serveren avviste slettingen av «{item}» ({code}). Den er tilbake.")
+        }
+        (RejectReason::Conflict, _) => {
+            format!("«{item}» er endret et annet sted. Serverens versjon er beholdt.")
+        }
+    }
 }
 
 /// Relative time after a successful sync. Under a minute is "now".
@@ -188,6 +243,35 @@ pub fn synced_ago(elapsed_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejected_change_names_the_item_and_never_offers_undo() {
+        let text = rejected(
+            "Juleliste (Martine)",
+            "Gaver",
+            ChangeKind::Added,
+            RejectReason::ReadOnly,
+        );
+        assert_eq!(
+            text,
+            "«Gaver» ble ikke lagret. «Juleliste (Martine)» er skrivebeskyttet."
+        );
+        assert!(!text.contains(UNDO));
+    }
+
+    #[test]
+    fn failure_lines_are_short() {
+        for kind in [
+            FailureKind::Unreachable,
+            FailureKind::Auth,
+            FailureKind::Server,
+            FailureKind::Other,
+        ] {
+            assert!(issue_short(kind).len() < 40);
+        }
+        assert_eq!(lists_failed(1), "1 liste feilet");
+        assert_eq!(lists_failed(3), "3 lister feilet");
+    }
 
     #[test]
     fn relative_sync_time_matches_the_norwegian_phrases() {

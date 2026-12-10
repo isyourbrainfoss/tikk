@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Lists that are shared with you read-only are detected. Discovery reads `DAV:current-user-privilege-set` for each calendar (a privilege of `all`, `write`, `write-content` or `bind` counts as writable) and keeps the result in a new `lists.read_only` column (schema 4). A read-only list has no quick add, no check-off, no edit, delete, reorder, category or subtasks, and says «Denne listen er delt med deg som skrivebeskyttet». The overview shows a lock and «Skrivebeskyttet». Rename and Sort by store are hidden too.
+- A write the server refuses no longer retries forever. Nextcloud answers 404 (not 403) to a PUT into a read-only share, and 0.4.0 retried that every sync and showed the error on every list. Now a PUT or DELETE answered 403, 404 or 405 is taken back: a new item is removed, an edit is restored from the last synced text, a deleted item comes back. There is one toast per change, with no undo, and the change leaves the queue. A refused write also marks the list read-only until discovery says it is writable. A 412 refetches the server's version and keeps it. A transient error (5xx, network) still keeps the change queued.
+- Items stuck in the queue by 0.4.0 clear themselves. The first sync after the upgrade learns that the list is read-only and takes back its queued changes, so no manual step is needed.
+- Sync errors belong to a list. A failing list shows the warning icon in the overview and its own short status («Serveren svarte med feil», «Ingen kontakt med serveren», …) in its header. The other lists keep syncing and keep their own state. The same error is shown once, not repeated, and the banner's **Detaljer** button opens the full text, with **Lukk** to dismiss it. The overview header only counts failing lists («1 liste feilet»).
+- Tests: privilege parsing, rollback on 403/404/405, error scoping, the 0.4.0 queue upgrade, and an ignored integration test that shares a list read-only between two Nextcloud users in CI.
+
 ## 0.4.0 — 2026-12-03
 
 - Tikk opens in the list that was open last. The list id is kept in the local `settings` table (schema 3, no schema change) and never goes to Nextcloud or CalDAV. On a phone it opens straight into that list, and Back still reaches the list overview. If the list is gone (deleted, or its account was removed), the app starts on the overview. Deleting a list forgets it.

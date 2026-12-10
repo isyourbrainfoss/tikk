@@ -3,7 +3,9 @@
 //!
 //! The SQLite lock is held only around local reads and writes. HTTP runs
 //! without it. A 412 refetches and merges; it never becomes a PUT without
-//! a precondition.
+//! a precondition. A write the server refuses (403, 404, 405) is final: the
+//! local change is rolled back and leaves the queue, so it is never retried.
+//! Errors are kept per list in the returned [`SyncReport`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
@@ -12,10 +14,20 @@ use crate::ics;
 use crate::merge;
 use crate::store::{List, Store, Task};
 
-use super::caldav::{self, CollectionDelta, FetchedBody, RemoteChange, Session};
-use super::plan::{Conflict412, PushAction, RemoteAction, after_412, plan_push, plan_remote};
+use super::caldav::{self, CollectionDelta, DavFailure, FetchedBody, RemoteChange, Session};
+use super::plan::{
+    Conflict412, PushAction, RemoteAction, WriteFailure, after_412, classify_write_failure,
+    plan_push, plan_remote,
+};
+use super::report::{RejectReason, Rejection, SyncFailure, SyncReport};
 
 const RETRIES_AFTER_CONFLICT: u32 = 1;
+
+/// A step that either finished or was undone because the server said no.
+enum PushOutcome {
+    Done,
+    Rejected(Rejection),
+}
 
 pub async fn sync_account(
     store: &Mutex<Store>,
@@ -23,18 +35,18 @@ pub async fn sync_account(
     server_url: &str,
     username: &str,
     password: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<SyncReport, SyncFailure> {
     let session = Session::connect(server_url, username, password)
         .await
-        .map_err(|err| err.message)?;
-    let (home, calendars) = session.discover().await.map_err(|err| err.message)?;
+        .map_err(SyncFailure::from)?;
+    let (home, calendars) = session.discover().await.map_err(SyncFailure::from)?;
     {
         let db = lock(store);
         db.set_caldav_home(account_id, &home)
             .map_err(|err| err.to_string())?;
     }
 
-    let mut warnings = Vec::new();
+    let mut report = SyncReport::default();
     let known = {
         let db = lock(store);
         db.lists_including_deleted()
@@ -56,16 +68,29 @@ pub async fn sync_account(
         }
         let list_id = {
             let db = lock(store);
-            db.upsert_remote_list(
-                account_id,
-                &calendar.href,
-                &calendar.name,
-                calendar.color.as_deref(),
-            )
-            .map_err(|err| err.to_string())?
+            let id = db
+                .upsert_remote_list(
+                    account_id,
+                    &calendar.href,
+                    &calendar.name,
+                    calendar.color.as_deref(),
+                )
+                .map_err(|err| err.to_string())?;
+            // The server's word on privileges wins. A server that says
+            // nothing leaves the flag as it was.
+            if let Some(writable) = calendar.writable {
+                db.set_list_read_only(id, !writable)
+                    .map_err(|err| err.to_string())?;
+            }
+            id
         };
-        if let Err(err) = sync_list(&session, store, list_id).await {
-            warnings.push(err);
+        // Changes queued before Tikk knew the list was read-only (an item
+        // added on a phone, say) are undone first, so they never reach the
+        // server and the pull below starts from clean rows.
+        settle_read_only(store, list_id, &mut report);
+        match sync_list(&session, store, list_id).await {
+            Ok(()) => report.reached.push(list_id),
+            Err(err) => report.add_issue(list_id, err),
         }
     }
 
@@ -76,25 +101,57 @@ pub async fn sync_account(
         match session.mkcalendar(&home, &list.display_name).await {
             Ok(href) => {
                 if let Err(err) = lock(store).set_list_href(list.id, &href) {
-                    warnings.push(err.to_string());
+                    report.add_issue(list.id, SyncFailure::other(err.to_string()));
                     continue;
                 }
-                if let Err(err) = sync_list(&session, store, list.id).await {
-                    warnings.push(err);
+                match sync_list(&session, store, list.id).await {
+                    Ok(()) => report.reached.push(list.id),
+                    Err(err) => report.add_issue(list.id, err),
                 }
             }
-            Err(err) => warnings.push(format!(
-                "could not create calendar {}: {}",
-                list.display_name, err.message
-            )),
+            Err(err) => report.add_issue(
+                list.id,
+                SyncFailure {
+                    detail: format!(
+                        "could not create calendar {}: {}",
+                        list.display_name, err.message
+                    ),
+                    ..SyncFailure::from(err)
+                },
+            ),
         }
     }
 
-    push_dirty(&session, store, account_id, &mut warnings).await;
-    Ok(warnings)
+    push_dirty(&session, store, account_id, &mut report).await;
+    Ok(report)
 }
 
-async fn sync_list(session: &Session, store: &Mutex<Store>, list_id: i64) -> Result<(), String> {
+/// Undo every pending change in a list the server will not let us write.
+fn settle_read_only(store: &Mutex<Store>, list_id: i64, report: &mut SyncReport) {
+    let db = lock(store);
+    let Ok(list) = db.list(list_id) else {
+        return;
+    };
+    if !list.read_only {
+        return;
+    }
+    if let Ok(undone) = db.roll_back_list(list_id) {
+        for done in undone {
+            report.rejections.push(Rejection {
+                list_id,
+                summary: done.summary,
+                change: done.change,
+                reason: RejectReason::ReadOnly,
+            });
+        }
+    }
+}
+
+async fn sync_list(
+    session: &Session,
+    store: &Mutex<Store>,
+    list_id: i64,
+) -> Result<(), SyncFailure> {
     let list = lock(store).list(list_id).map_err(|err| err.to_string())?;
     let href = list
         .href
@@ -103,14 +160,14 @@ async fn sync_list(session: &Session, store: &Mutex<Store>, list_id: i64) -> Res
     let (token, ctag) = session
         .collection_props(&href)
         .await
-        .map_err(|err| err.message)?;
+        .map_err(SyncFailure::from)?;
     if unchanged(&list, token.as_deref(), ctag.as_deref()) {
         return Ok(());
     }
     let delta = session
         .delta(&href, list.sync_token.as_deref())
         .await
-        .map_err(|err| err.message)?;
+        .map_err(SyncFailure::from)?;
     apply_delta(session, store, &list, &delta).await?;
     let new_token = delta.new_token.as_deref().or(token.as_deref());
     lock(store)
@@ -134,7 +191,7 @@ async fn apply_delta(
     store: &Mutex<Store>,
     list: &List,
     delta: &CollectionDelta,
-) -> Result<(), String> {
+) -> Result<(), SyncFailure> {
     let href = list.href.clone().unwrap_or_default();
     let tasks = lock(store)
         .tasks_including_tombstones(list.id)
@@ -174,7 +231,7 @@ async fn apply_delta(
     let bodies = session
         .fetch(&href, &fetch_hrefs)
         .await
-        .map_err(|err| err.message)?;
+        .map_err(SyncFailure::from)?;
     let fetched_keys: HashSet<String> = bodies
         .iter()
         .map(|body| caldav::normalise_href(&body.href))
@@ -264,23 +321,39 @@ async fn push_dirty(
     session: &Session,
     store: &Mutex<Store>,
     account_id: i64,
-    warnings: &mut Vec<String>,
+    report: &mut SyncReport,
 ) {
     let tasks = match lock(store).dirty_tasks(account_id) {
         Ok(tasks) => tasks,
         Err(err) => {
-            warnings.push(err.to_string());
+            // No list to pin this on. It belongs to every list that has work.
+            let list_ids: HashSet<i64> = lock(store)
+                .lists_including_deleted()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|list| list.account_id == Some(account_id) && !list.deleted)
+                .map(|list| list.id)
+                .collect();
+            for id in list_ids {
+                report.add_issue(id, SyncFailure::other(err.to_string()));
+            }
             return;
         }
     };
     for task in tasks {
-        if let Err(err) = push_task(session, store, &task).await {
-            warnings.push(err);
+        match push_task(session, store, &task).await {
+            Ok(PushOutcome::Done) => {}
+            Ok(PushOutcome::Rejected(rejection)) => report.rejections.push(rejection),
+            Err(err) => report.add_issue(task.list_id, err),
         }
     }
 }
 
-async fn push_task(session: &Session, store: &Mutex<Store>, task: &Task) -> Result<(), String> {
+async fn push_task(
+    session: &Session,
+    store: &Mutex<Store>,
+    task: &Task,
+) -> Result<PushOutcome, SyncFailure> {
     let list = lock(store)
         .list(task.list_id)
         .map_err(|err| err.to_string())?;
@@ -290,21 +363,25 @@ async fn push_task(session: &Session, store: &Mutex<Store>, task: &Task) -> Resu
         .ok_or_else(|| format!("list {} is not on the server yet", list.display_name))?;
     let action = plan_push(task.dirty, task.tombstone, task.etag.is_some());
     let Some(action) = action else {
-        return Ok(());
+        return Ok(PushOutcome::Done);
     };
+    if list.read_only && !matches!(action, PushAction::DropNeverSynced) {
+        // Never send a write the server has already said it will not take.
+        return rejected(store, task, &list, RejectReason::ReadOnly);
+    }
     match action {
         PushAction::DropNeverSynced => {
             lock(store)
                 .remove_task(task.id)
                 .map_err(|err| err.to_string())?;
-            Ok(())
+            Ok(PushOutcome::Done)
         }
         PushAction::Create => {
             let href = task
                 .href
                 .clone()
                 .unwrap_or_else(|| caldav::resource_href(&collection, &task.uid));
-            put_creating(session, store, task, &collection, &href).await
+            put_creating(session, store, task, &list, &href).await
         }
         PushAction::Update => {
             let href = task
@@ -318,12 +395,19 @@ async fn push_task(session: &Session, store: &Mutex<Store>, task: &Task) -> Resu
                     lock(store)
                         .mark_synced(task.id, &href, &new_etag)
                         .map_err(|err| err.to_string())?;
-                    Ok(())
+                    Ok(PushOutcome::Done)
                 }
-                Err(err) if err.conflict => {
-                    resolve_conflict(session, store, task, &collection, &href).await
-                }
-                Err(err) => Err(err.message),
+                Err(err) => match classify_write_failure(err.status) {
+                    // Some servers answer 404 to an If-Match PUT when the
+                    // resource is gone. Look before deciding.
+                    WriteFailure::Conflict | WriteFailure::Refused(404) => {
+                        resolve_conflict(session, store, task, &list, &href, err.status).await
+                    }
+                    WriteFailure::Refused(code) => {
+                        refused(store, task, &list, code).map(PushOutcome::Rejected)
+                    }
+                    WriteFailure::Transient => Err(err.into()),
+                },
             }
         }
         PushAction::Delete => {
@@ -337,12 +421,17 @@ async fn push_task(session: &Session, store: &Mutex<Store>, task: &Task) -> Resu
                     lock(store)
                         .remove_task(task.id)
                         .map_err(|err| err.to_string())?;
-                    Ok(())
+                    Ok(PushOutcome::Done)
                 }
-                Err(err) if err.conflict || err.status == Some(404) => {
-                    resolve_conflict(session, store, task, &collection, &href).await
-                }
-                Err(err) => Err(err.message),
+                Err(err) => match classify_write_failure(err.status) {
+                    WriteFailure::Conflict | WriteFailure::Refused(404) => {
+                        resolve_conflict(session, store, task, &list, &href, err.status).await
+                    }
+                    WriteFailure::Refused(code) => {
+                        refused(store, task, &list, code).map(PushOutcome::Rejected)
+                    }
+                    WriteFailure::Transient => Err(err.into()),
+                },
             }
         }
     }
@@ -352,54 +441,128 @@ async fn put_creating(
     session: &Session,
     store: &Mutex<Store>,
     task: &Task,
-    collection: &str,
+    list: &List,
     href: &str,
-) -> Result<(), String> {
+) -> Result<PushOutcome, SyncFailure> {
     let body = fresh_raw(store, task.id)?;
     match session.put_new(href, &body).await {
         Ok(etag) => {
             lock(store)
                 .mark_synced(task.id, href, &etag)
                 .map_err(|err| err.to_string())?;
-            Ok(())
+            Ok(PushOutcome::Done)
         }
-        Err(err) if err.conflict => resolve_conflict(session, store, task, collection, href).await,
-        Err(err) => Err(err.message),
+        Err(err) => match classify_write_failure(err.status) {
+            WriteFailure::Conflict => {
+                resolve_conflict(session, store, task, list, href, err.status).await
+            }
+            // Into a collection that exists, a 404 is a permission problem
+            // (Nextcloud's answer for a read-only share), not a missing list.
+            WriteFailure::Refused(code) => {
+                refused(store, task, list, code).map(PushOutcome::Rejected)
+            }
+            WriteFailure::Transient => Err(err.into()),
+        },
     }
+}
+
+/// The server said no for good. Undo the change, and if it never told us the
+/// list's privileges, remember that the list is read-only.
+fn refused(
+    store: &Mutex<Store>,
+    task: &Task,
+    list: &List,
+    code: u16,
+) -> Result<Rejection, SyncFailure> {
+    if !list.read_only {
+        // A server that reports privileges has already set this flag from
+        // them in discovery, so this only fills the gap for one that does not.
+        let _ = lock(store).set_list_read_only(list.id, true);
+    }
+    undo(store, task, list.id, RejectReason::Refused(code))
+}
+
+fn rejected(
+    store: &Mutex<Store>,
+    task: &Task,
+    list: &List,
+    reason: RejectReason,
+) -> Result<PushOutcome, SyncFailure> {
+    undo(store, task, list.id, reason).map(PushOutcome::Rejected)
+}
+
+fn undo(
+    store: &Mutex<Store>,
+    task: &Task,
+    list_id: i64,
+    reason: RejectReason,
+) -> Result<Rejection, SyncFailure> {
+    let done = lock(store)
+        .roll_back_task(task.id)
+        .map_err(|err| err.to_string())?;
+    // `None`: nothing was pending any more. Report what we know anyway.
+    let (summary, change) = match done {
+        Some(done) => (done.summary, done.change),
+        None => (task.summary.clone(), crate::store::ChangeKind::Edited),
+    };
+    Ok(Rejection {
+        list_id,
+        summary,
+        change,
+        reason,
+    })
 }
 
 /// One refetch. Edit versus a deleted resource is recreated with `If-None-Match`.
 /// A remote edit versus a local delete keeps the server copy. No unconditional PUT.
+/// A conflict that remains after one merge gives up the local change and keeps
+/// the server copy, so the item cannot loop.
 async fn resolve_conflict(
     session: &Session,
     store: &Mutex<Store>,
     task: &Task,
-    collection: &str,
+    list: &List,
     href: &str,
-) -> Result<(), String> {
+    trigger: Option<u16>,
+) -> Result<PushOutcome, SyncFailure> {
+    let collection = list.href.clone().unwrap_or_default();
     let remote = session
-        .fetch_one(collection, href)
+        .fetch_one(&collection, href)
         .await
-        .map_err(|err| err.message)?;
+        .map_err(SyncFailure::from)?;
     let task = fresh_task(store, task.id)?;
     match after_412(task.tombstone, remote.is_some()) {
         Conflict412::AlreadyGone => {
             lock(store)
                 .remove_task(task.id)
                 .map_err(|err| err.to_string())?;
-            Ok(())
+            Ok(PushOutcome::Done)
         }
         Conflict412::AdoptRemote => {
             let remote = remote.ok_or_else(|| "missing remote body".to_string())?;
-            adopt(store, task.list_id, &remote)
+            adopt(store, task.list_id, &remote)?;
+            Ok(match trigger {
+                // The DELETE itself was refused although the item exists:
+                // the delete did not happen, so say so.
+                Some(code) if caldav::write_refused(code) => PushOutcome::Rejected(Rejection {
+                    list_id: list.id,
+                    summary: task.summary.clone(),
+                    change: crate::store::ChangeKind::Deleted,
+                    reason: RejectReason::Refused(code),
+                }),
+                _ => PushOutcome::Done,
+            })
         }
         Conflict412::Recreate => {
             let body = task.raw_ics.clone();
             match session.put_new(href, &body).await {
-                Ok(etag) => lock(store)
-                    .mark_synced(task.id, href, &etag)
-                    .map_err(|err| err.to_string()),
-                Err(err) => Err(err.message),
+                Ok(etag) => {
+                    lock(store)
+                        .mark_synced(task.id, href, &etag)
+                        .map_err(|err| err.to_string())?;
+                    Ok(PushOutcome::Done)
+                }
+                Err(err) => give_up(store, &task, list, err),
             }
         }
         Conflict412::MergeAndPut => {
@@ -411,16 +574,40 @@ async fn resolve_conflict(
                 .set_dirty_raw(task.id, &merged)
                 .map_err(|err| err.to_string())?;
             match session.put_update(href, &merged, &remote.etag).await {
-                Ok(etag) => lock(store)
-                    .mark_synced(task.id, href, &etag)
-                    .map_err(|err| err.to_string()),
-                Err(err) if RETRIES_AFTER_CONFLICT == 1 => Err(format!(
-                    "conflict on {} remains after one merge: {}",
-                    task.uid, err.message
-                )),
-                Err(err) => Err(err.message),
+                Ok(etag) => {
+                    lock(store)
+                        .mark_synced(task.id, href, &etag)
+                        .map_err(|err| err.to_string())?;
+                    Ok(PushOutcome::Done)
+                }
+                Err(err) => {
+                    debug_assert_eq!(RETRIES_AFTER_CONFLICT, 1);
+                    give_up(store, &task, list, err)
+                }
             }
         }
+    }
+}
+
+/// A write after a refetch failed too. Refused: undo it. Still a conflict:
+/// drop the local change and refetch next time. Anything else stays queued.
+fn give_up(
+    store: &Mutex<Store>,
+    task: &Task,
+    list: &List,
+    err: DavFailure,
+) -> Result<PushOutcome, SyncFailure> {
+    match classify_write_failure(err.status) {
+        WriteFailure::Refused(code) => refused(store, task, list, code).map(PushOutcome::Rejected),
+        WriteFailure::Conflict => {
+            let rejection = undo(store, task, list.id, RejectReason::Conflict)?;
+            // The server copy is newer than the rows. List it again.
+            lock(store)
+                .reset_list_sync(list.id)
+                .map_err(|err| err.to_string())?;
+            Ok(PushOutcome::Rejected(rejection))
+        }
+        WriteFailure::Transient => Err(err.into()),
     }
 }
 
@@ -471,8 +658,13 @@ pub enum Command {
 }
 
 pub enum Event {
-    Finished { warnings: Vec<String> },
-    Failed { message: String },
+    /// The account was reached. Problems are in the report, per list.
+    Finished { account_id: i64, report: SyncReport },
+    /// The account could not be reached or listed at all.
+    Failed {
+        account_id: Option<i64>,
+        failure: SyncFailure,
+    },
 }
 
 pub struct Handle {
@@ -494,7 +686,8 @@ impl Handle {
                     Ok(runtime) => runtime,
                     Err(err) => {
                         let _ = ev_tx.try_send(Event::Failed {
-                            message: format!("sync runtime failed: {err}"),
+                            account_id: None,
+                            failure: SyncFailure::other(format!("sync runtime failed: {err}")),
                         });
                         return;
                     }
@@ -519,15 +712,17 @@ impl Handle {
                                 )
                                 .await
                                 {
-                                    Ok(warnings) => Event::Finished {
-                                        warnings: warnings
-                                            .into_iter()
-                                            .map(|warning| caldav::redact(&warning, &password))
-                                            .collect(),
-                                    },
-                                    Err(message) => Event::Failed {
-                                        message: caldav::redact(&message, &password),
-                                    },
+                                    Ok(mut report) => {
+                                        report.redact(&password);
+                                        Event::Finished { account_id, report }
+                                    }
+                                    Err(mut failure) => {
+                                        failure.detail = caldav::redact(&failure.detail, &password);
+                                        Event::Failed {
+                                            account_id: Some(account_id),
+                                            failure,
+                                        }
+                                    }
                                 };
                                 if ev_tx.send(event).await.is_err() {
                                     break;
@@ -587,6 +782,260 @@ mod tests {
         assert!(!unchanged(&list, None, None));
     }
 
+    fn failure(status: Option<u16>) -> DavFailure {
+        DavFailure {
+            message: format!("http request returned {status:?}"),
+            status,
+            token_rejected: false,
+            conflict: status == Some(412),
+        }
+    }
+
+    /// A list on an account, with one task the server has and one it does not.
+    fn shared_list() -> (Mutex<Store>, i64, Task, Task) {
+        let store = Mutex::new(Store::open_memory().unwrap());
+        let (list, synced, fresh) = {
+            let db = lock(&store);
+            let account = db
+                .create_account(
+                    AccountKind::Manual,
+                    None,
+                    Some("https://x"),
+                    Some("k"),
+                    None,
+                )
+                .unwrap();
+            let list = db
+                .upsert_remote_list(
+                    account,
+                    "/cal/juleliste_shared_by_martine/",
+                    "Juleliste",
+                    None,
+                )
+                .unwrap();
+            let synced = db.create_task(list, "Kort", None, Some(0)).unwrap();
+            db.mark_synced(
+                synced.id,
+                "/cal/juleliste_shared_by_martine/k.ics",
+                "\"e1\"",
+            )
+            .unwrap();
+            let fresh = db.create_task(list, "Gaver", None, Some(1)).unwrap();
+            (list, db.task(synced.id).unwrap(), fresh)
+        };
+        (store, list, synced, fresh)
+    }
+
+    #[test]
+    fn a_read_only_list_takes_back_queued_changes_without_a_request() {
+        let (store, list, synced, fresh) = shared_list();
+        lock(&store).set_summary(synced.id, "Kort og tape").unwrap();
+        lock(&store).set_list_read_only(list, true).unwrap();
+        let mut report = SyncReport::default();
+        settle_read_only(&store, list, &mut report);
+        assert_eq!(report.rejections.len(), 2);
+        assert!(
+            report
+                .rejections
+                .iter()
+                .all(|rejection| rejection.reason == RejectReason::ReadOnly)
+        );
+        assert!(
+            lock(&store).task(fresh.id).is_err(),
+            "the added item is gone"
+        );
+        assert_eq!(lock(&store).task(synced.id).unwrap().summary, "Kort");
+        assert!(
+            lock(&store).dirty_tasks(1).unwrap().is_empty(),
+            "queue is empty"
+        );
+    }
+
+    #[test]
+    fn a_writable_list_keeps_its_queue() {
+        let (store, list, _, fresh) = shared_list();
+        let mut report = SyncReport::default();
+        settle_read_only(&store, list, &mut report);
+        assert!(report.rejections.is_empty());
+        assert!(lock(&store).task(fresh.id).unwrap().dirty);
+    }
+
+    #[test]
+    fn a_404_on_put_undoes_the_item_and_marks_the_list_read_only() {
+        // Nextcloud answers 404, not 403, to a PUT into a read-only share.
+        for status in [403, 404, 405] {
+            let (store, list, _, fresh) = shared_list();
+            let list = lock(&store).list(list).unwrap();
+            let outcome = give_up(&store, &fresh, &list, failure(Some(status)))
+                .ok()
+                .unwrap();
+            let PushOutcome::Rejected(rejection) = outcome else {
+                panic!("{status} must be a rejection");
+            };
+            assert_eq!(rejection.reason, RejectReason::Refused(status));
+            assert_eq!(rejection.summary, "Gaver");
+            assert_eq!(rejection.change, crate::store::ChangeKind::Added);
+            assert!(
+                lock(&store).task(fresh.id).is_err(),
+                "{status}: item removed"
+            );
+            assert!(
+                lock(&store).list(list.id).unwrap().read_only,
+                "{status}: list is read-only now"
+            );
+            assert!(
+                lock(&store)
+                    .dirty_tasks(1)
+                    .unwrap()
+                    .iter()
+                    .all(|t| t.id != fresh.id),
+                "{status}: out of the queue"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_edit_goes_back_to_the_server_text() {
+        let (store, list, synced, _) = shared_list();
+        lock(&store).set_summary(synced.id, "Kort og tape").unwrap();
+        let list = lock(&store).list(list).unwrap();
+        let task = lock(&store).task(synced.id).unwrap();
+        let outcome = give_up(&store, &task, &list, failure(Some(403)))
+            .ok()
+            .unwrap();
+        let PushOutcome::Rejected(rejection) = outcome else {
+            panic!("rejection expected");
+        };
+        assert_eq!(rejection.change, crate::store::ChangeKind::Edited);
+        let back = lock(&store).task(synced.id).unwrap();
+        assert_eq!(back.summary, "Kort");
+        assert!(!back.dirty);
+    }
+
+    #[test]
+    fn a_conflict_that_remains_gives_up_the_local_change_and_relists() {
+        let (store, list, synced, _) = shared_list();
+        lock(&store)
+            .set_list_sync(list, Some("tok"), Some("ctag"))
+            .unwrap();
+        lock(&store).set_summary(synced.id, "Lokal").unwrap();
+        let list = lock(&store).list(list).unwrap();
+        let task = lock(&store).task(synced.id).unwrap();
+        let outcome = give_up(&store, &task, &list, failure(Some(412)))
+            .ok()
+            .unwrap();
+        let PushOutcome::Rejected(rejection) = outcome else {
+            panic!("rejection expected");
+        };
+        assert_eq!(rejection.reason, RejectReason::Conflict);
+        assert_eq!(lock(&store).task(synced.id).unwrap().summary, "Kort");
+        assert!(lock(&store).list(list.id).unwrap().sync_token.is_none());
+        assert!(
+            !lock(&store).list(list.id).unwrap().read_only,
+            "412 is not a permission error"
+        );
+    }
+
+    #[test]
+    fn a_server_error_keeps_the_item_queued_for_the_next_sync() {
+        for status in [None, Some(500), Some(503), Some(401)] {
+            let (store, list, _, fresh) = shared_list();
+            let list = lock(&store).list(list).unwrap();
+            let err = give_up(&store, &fresh, &list, failure(status))
+                .err()
+                .unwrap();
+            assert!(!err.detail.is_empty());
+            assert!(lock(&store).task(fresh.id).unwrap().dirty, "{status:?}");
+            assert!(!lock(&store).list(list.id).unwrap().read_only, "{status:?}");
+        }
+    }
+
+    /// The signed-in user has a task list shared read-only. The server's own
+    /// answers decide the outcome, so this runs against a real Nextcloud (the
+    /// CI job sets up the share) or any CalDAV server that reports privileges.
+    #[tokio::test]
+    #[ignore = "needs a server with a read-only share, see TIKK_IT_RO_* in ci.yml"]
+    async fn read_only_share_is_detected_and_writes_are_taken_back() {
+        let Ok(url) = std::env::var("TIKK_IT_URL") else {
+            return;
+        };
+        let username = std::env::var("TIKK_IT_RO_USER").expect("TIKK_IT_RO_USER");
+        let password = std::env::var("TIKK_IT_RO_PASSWORD").expect("TIKK_IT_RO_PASSWORD");
+        let wanted = std::env::var("TIKK_IT_RO_LIST").expect("TIKK_IT_RO_LIST");
+        let store = Mutex::new(Store::open_memory().unwrap());
+        let account = lock(&store)
+            .create_account(AccountKind::Manual, None, Some(&url), Some(&username), None)
+            .unwrap();
+
+        let report = sync_account(&store, account, &url, &username, &password)
+            .await
+            .expect("first sync");
+        assert!(report.issues.is_empty(), "{report:?}");
+        let shared = lock(&store)
+            .lists()
+            .unwrap()
+            .into_iter()
+            .find(|list| list.display_name.contains(&wanted))
+            .unwrap_or_else(|| panic!("no list named like {wanted:?}"));
+        assert!(shared.read_only, "the share must be seen as read-only");
+        let own: Vec<_> = lock(&store)
+            .lists()
+            .unwrap()
+            .into_iter()
+            .filter(|list| list.id != shared.id)
+            .collect();
+        assert!(
+            own.iter().all(|list| !list.read_only),
+            "the user's own lists stay writable: {own:?}"
+        );
+
+        // What the server really does with a write into the share.
+        let session = Session::connect(&url, &username, &password).await.unwrap();
+        let href = caldav::resource_href(shared.href.as_deref().unwrap(), "probe@tikk");
+        let body = ics::new_todo("probe@tikk", "probe", &ics::stamp_now());
+        let err = session
+            .put_new(&href, &body)
+            .await
+            .expect_err("write must fail");
+        assert!(err.refused(), "expected 403, 404 or 405, got {err:?}");
+
+        // An item queued before Tikk knew (the old phone bug) is taken back,
+        // once, and the next sync is clean.
+        lock(&store)
+            .create_task(shared.id, "Gaver", None, Some(99))
+            .unwrap();
+        let report = sync_account(&store, account, &url, &username, &password)
+            .await
+            .expect("second sync");
+        assert!(report.issues.is_empty(), "{report:?}");
+        assert_eq!(report.rejections.len(), 1, "{report:?}");
+        assert_eq!(report.rejections[0].reason, RejectReason::ReadOnly);
+        assert!(
+            lock(&store)
+                .tasks(shared.id)
+                .unwrap()
+                .iter()
+                .all(|task| task.summary != "Gaver")
+        );
+        let report = sync_account(&store, account, &url, &username, &password)
+            .await
+            .expect("third sync");
+        assert!(report.is_clean(), "{report:?}");
+
+        // Clear the flag and queue again. Discovery learns it afresh from the
+        // server's privilege set, so the item is taken back the same way.
+        lock(&store).set_list_read_only(shared.id, false).unwrap();
+        lock(&store)
+            .create_task(shared.id, "Pynt", None, Some(100))
+            .unwrap();
+        let report = sync_account(&store, account, &url, &username, &password)
+            .await
+            .expect("fourth sync");
+        assert!(report.issues.is_empty(), "{report:?}");
+        assert_eq!(report.rejections.len(), 1, "{report:?}");
+        assert!(lock(&store).list(shared.id).unwrap().read_only);
+    }
+
     #[tokio::test]
     #[ignore = "needs a Nextcloud on TIKK_IT_URL"]
     async fn nextcloud_round_trip() {
@@ -610,10 +1059,10 @@ mod tests {
             .create_task(list_id, "Child", Some(&parent.uid), Some(0))
             .unwrap();
 
-        let warnings = sync_account(&store, account, &url, &username, &password)
+        let report = sync_account(&store, account, &url, &username, &password)
             .await
             .expect("first sync");
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(report.is_clean(), "{report:?}");
         let parent = lock(&store).task(parent.id).unwrap();
         assert!(!parent.dirty, "pushed task stays dirty");
         assert!(parent.etag.is_some(), "missing etag");
@@ -641,10 +1090,10 @@ mod tests {
             .await
             .expect("remote edit");
 
-        let warnings = sync_account(&store, account, &url, &username, &password)
+        let report = sync_account(&store, account, &url, &username, &password)
             .await
             .expect("second sync");
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(report.is_clean(), "{report:?}");
         let parent = lock(&store).task(parent.id).unwrap();
         assert_eq!(parent.summary, "Parent remote");
         assert!(!parent.dirty);
@@ -663,10 +1112,10 @@ mod tests {
             .put_update(&href, &edited, &remote.etag)
             .await
             .unwrap();
-        let warnings = sync_account(&store, account, &url, &username, &password)
+        let report = sync_account(&store, account, &url, &username, &password)
             .await
             .expect("conflict sync");
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(report.is_clean(), "{report:?}");
         let parent = lock(&store).task(parent.id).unwrap();
         assert_eq!(parent.summary, "Parent server");
         assert!(!parent.dirty, "merged task must be clean");

@@ -2,21 +2,24 @@
 //! CalDAV session on top of libdav. Passwords are an `AddAuthorization`
 //! header only. They are never written to disk and are stripped from errors.
 
+use std::collections::HashMap;
+
 use http::Uri;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use libdav::PropertyName;
 use libdav::caldav::{
     CalDavClient, CalendarComponent, CreateCalendar, FindCalendarHomeSet, FindCalendars,
     GetCalendarResources, GetSupportedComponents,
 };
+use libdav::dav::FindCurrentUserPrincipalError;
 use libdav::dav::{
-    Delete, GetEtag, GetProperty, ListResources, PutResource, SyncCollection, WebDavClient,
-    WebDavError, mime_types,
+    Delete, GetEtag, GetProperty, ListResources, Propfind, PutResource, SyncCollection,
+    WebDavClient, WebDavError, mime_types,
 };
 use libdav::names;
+use libdav::{Depth, PropertyName};
 use tower_http::auth::AddAuthorization;
 
 use super::plan::sync_token_rejected;
@@ -35,6 +38,20 @@ pub struct DavFailure {
     pub conflict: bool,
 }
 
+impl DavFailure {
+    /// The server refused this write for good: no permission, a missing
+    /// target, or a method the collection does not take. Nextcloud answers a
+    /// PUT into a read-only shared calendar with 404, not 403.
+    pub fn refused(&self) -> bool {
+        self.status.is_some_and(write_refused)
+    }
+}
+
+/// 403, 404 and 405 on a PUT or DELETE are final. Retrying cannot help.
+pub fn write_refused(status: u16) -> bool {
+    matches!(status, 403..=405)
+}
+
 impl std::fmt::Display for DavFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -46,6 +63,9 @@ pub struct RemoteCalendar {
     pub href: String,
     pub name: String,
     pub color: Option<String>,
+    /// From `DAV:current-user-privilege-set`. `None` when the server did not
+    /// say, which is treated as writable.
+    pub writable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,11 +127,14 @@ impl Session {
     }
 
     pub async fn discover(&self) -> Result<(String, Vec<RemoteCalendar>), DavFailure> {
-        let principal = self
-            .client
-            .find_current_user_principal()
-            .await
-            .map_err(|err| self.fail(err.to_string(), None, false))?;
+        let principal =
+            self.client
+                .find_current_user_principal()
+                .await
+                .map_err(|err| match err {
+                    FindCurrentUserPrincipalError::RequestError(err) => self.classify(false, err),
+                    other => self.fail(other.to_string(), None, false),
+                })?;
         let principal_path = principal
             .as_ref()
             .map(|uri| uri.path().to_string())
@@ -133,6 +156,8 @@ impl Session {
             .request(FindCalendars::new(&home))
             .await
             .map_err(|err| self.classify(false, err))?;
+        // One PROPFIND over the home set. A failure only means "unknown".
+        let privileges = self.privileges(&home).await.unwrap_or_default();
         let mut calendars = Vec::new();
         for calendar in found.calendars {
             // One calendar that does not answer supported-calendar-component-set
@@ -152,13 +177,37 @@ impl Session {
                 .unwrap_or("Tasks")
                 .to_string();
             let color = calendar_prop(&calendar.properties, "calendar-color").map(str::to_string);
+            let writable = privileges.get(&normalise_href(&calendar.href)).copied();
             calendars.push(RemoteCalendar {
                 href: calendar.href,
                 name,
                 color,
+                writable,
             });
         }
         Ok((home, calendars))
+    }
+
+    /// Whether the current user may write each collection under `home`.
+    /// Keyed by the normalised href. A collection the server gave no answer
+    /// for is absent.
+    pub async fn privileges(&self, home: &str) -> Result<HashMap<String, bool>, DavFailure> {
+        let response = self
+            .client
+            .request(
+                Propfind::new(home)
+                    .with_properties(&[&PRIVILEGE_SET])
+                    .with_depth(Depth::One),
+            )
+            .await
+            .map_err(|err| self.classify(false, err))?;
+        let body = String::from_utf8_lossy(&response.body);
+        Ok(parse_privileges(&body)
+            .into_iter()
+            .filter_map(|(href, writable)| {
+                writable.map(|writable| (normalise_href(&href), writable))
+            })
+            .collect())
     }
 
     pub async fn collection_props(
@@ -414,6 +463,67 @@ impl Session {
     }
 }
 
+/// `DAV:current-user-privilege-set` (RFC 3744).
+const PRIVILEGE_SET: PropertyName<'static, 'static> =
+    PropertyName::new(names::DAV, "current-user-privilege-set");
+
+/// One entry per `DAV:response`: its href, and whether the privilege set says
+/// the user may write. `None` when the response has no usable privilege set.
+///
+/// A set that holds `all`, `write`, `write-content` or `bind` is writable.
+/// Anything else, including an empty set, is read-only. A Nextcloud calendar
+/// shared read-only lists `read`, `read-acl` and `read-current-user-privilege-set`.
+pub fn parse_privileges(xml: &str) -> Vec<(String, Option<bool>)> {
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return Vec::new();
+    };
+    let dav = |node: &roxmltree::Node<'_, '_>, name: &str| {
+        node.is_element()
+            && node.tag_name().name() == name
+            && node.tag_name().namespace() == Some(names::DAV)
+    };
+    let mut out = Vec::new();
+    for response in doc.descendants().filter(|node| dav(node, "response")) {
+        let Some(href) = response
+            .children()
+            .find(|node| dav(node, "href"))
+            .and_then(|node| node.text())
+        else {
+            continue;
+        };
+        let mut writable = None;
+        for propstat in response.children().filter(|node| dav(node, "propstat")) {
+            let ok = propstat
+                .children()
+                .find(|node| dav(node, "status"))
+                .and_then(|node| node.text())
+                .is_none_or(|status| status.contains(" 200"));
+            if !ok {
+                continue;
+            }
+            let Some(set) = propstat
+                .descendants()
+                .find(|node| dav(node, "current-user-privilege-set"))
+            else {
+                continue;
+            };
+            let granted: Vec<&str> = set
+                .descendants()
+                .filter(|node| node.is_element())
+                .filter(|node| node.tag_name().namespace() == Some(names::DAV))
+                .map(|node| node.tag_name().name())
+                .collect();
+            writable = Some(
+                ["all", "write", "write-content", "bind"]
+                    .iter()
+                    .any(|name| granted.contains(name)),
+            );
+        }
+        out.push((href.trim().to_string(), writable));
+    }
+    out
+}
+
 fn matches_precondition(failure: &DavFailure) -> bool {
     failure.message.contains("valid-sync-token") || failure.message.contains("precondition failed")
 }
@@ -526,6 +636,92 @@ mod tests {
             "/remote.php/dav/calendars/ada/tasks/abc@tikk.ics"
         );
         assert_eq!(resource_href("/tasks", "a b"), "/tasks/a_b.ics");
+    }
+
+    const READ_ONLY_SHARE: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
+  <d:response>
+    <d:href>/remote.php/dav/calendars/kristian/</d:href>
+    <d:propstat>
+      <d:prop><d:current-user-privilege-set>
+        <d:privilege><d:all/></d:privilege>
+      </d:current-user-privilege-set></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/calendars/kristian/tasks/</d:href>
+    <d:propstat>
+      <d:prop><d:current-user-privilege-set>
+        <d:privilege><d:read/></d:privilege>
+        <d:privilege><d:write/></d:privilege>
+        <d:privilege><d:bind/></d:privilege>
+        <d:privilege><d:unbind/></d:privilege>
+      </d:current-user-privilege-set></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/calendars/kristian/juleliste_shared_by_martine/</d:href>
+    <d:propstat>
+      <d:prop><d:current-user-privilege-set>
+        <d:privilege><d:read/></d:privilege>
+        <d:privilege><d:read-acl/></d:privilege>
+        <d:privilege><d:read-current-user-privilege-set/></d:privilege>
+      </d:current-user-privilege-set></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/calendars/kristian/unknown/</d:href>
+    <d:propstat>
+      <d:prop><d:current-user-privilege-set/></d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+
+    #[test]
+    fn a_read_only_share_has_no_write_privilege() {
+        let parsed = parse_privileges(READ_ONLY_SHARE);
+        let get = |suffix: &str| {
+            parsed
+                .iter()
+                .find(|(href, _)| href.ends_with(suffix))
+                .map(|(_, writable)| *writable)
+        };
+        assert_eq!(get("/tasks/"), Some(Some(true)));
+        assert_eq!(get("/kristian/"), Some(Some(true)));
+        assert_eq!(get("/juleliste_shared_by_martine/"), Some(Some(false)));
+        // A 404 propstat says nothing, so the calendar stays "unknown".
+        assert_eq!(get("/unknown/"), Some(None));
+    }
+
+    #[test]
+    fn privilege_parsing_ignores_other_namespaces_and_bad_xml() {
+        let other = r#"<d:multistatus xmlns:d="DAV:" xmlns:x="urn:x">
+          <d:response><d:href>/a/</d:href><d:propstat><d:prop>
+            <d:current-user-privilege-set>
+              <d:privilege><x:write/></d:privilege>
+            </d:current-user-privilege-set></d:prop>
+            <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+        </d:multistatus>"#;
+        assert_eq!(
+            parse_privileges(other),
+            vec![("/a/".to_string(), Some(false))]
+        );
+        assert!(parse_privileges("not xml").is_empty());
+        assert!(parse_privileges("").is_empty());
+    }
+
+    #[test]
+    fn rejected_writes_are_403_404_and_405() {
+        for status in [403, 404, 405] {
+            assert!(write_refused(status), "{status}");
+        }
+        for status in [200, 201, 401, 409, 412, 500, 503] {
+            assert!(!write_refused(status), "{status}");
+        }
     }
 
     #[test]

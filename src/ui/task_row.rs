@@ -24,6 +24,8 @@ pub struct RowSpec {
     pub expanded: bool,
     /// Drag handle and Flytt opp/ned only make sense in the manual order.
     pub reorder: bool,
+    /// A list shared read-only: nothing on the row can change the task.
+    pub read_only: bool,
 }
 
 pub struct RowActions {
@@ -82,7 +84,12 @@ impl TaskRow {
         let check = gtk::CheckButton::new();
         check.add_css_class("task-check");
         check.set_active(spec.checked);
-        check.set_tooltip_text(Some(text::CHECK));
+        check.set_tooltip_text(Some(if spec.read_only {
+            text::READ_ONLY_TOOLTIP
+        } else {
+            text::CHECK
+        }));
+        check.set_sensitive(!spec.read_only);
         let guard = Rc::new(Cell::new(false));
         let guard_toggle = guard.clone();
         let on_toggle = actions.toggle;
@@ -110,12 +117,13 @@ impl TaskRow {
         click.set_button(1);
         let on_rename = actions.rename.clone();
         let expands = spec.has_children;
+        let renames = !spec.read_only;
         let on_expand = actions.expand.clone();
         click.connect_released(move |gesture, _, _, _| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             if expands {
                 on_expand();
-            } else {
+            } else if renames {
                 on_rename();
             }
         });
@@ -143,7 +151,7 @@ impl TaskRow {
             source.set_icon(Some(&paintable), drag_body.width() - 60, 24);
         });
         handle.add_controller(drag);
-        if spec.reorder {
+        if spec.reorder && !spec.read_only {
             body.append(&handle);
         }
 
@@ -222,7 +230,10 @@ impl TaskRow {
 
         popover.set_child(Some(&menu));
         menu_button.set_popover(Some(&popover));
-        body.append(&menu_button);
+        // Every entry in this menu writes to the task.
+        if !spec.read_only {
+            body.append(&menu_button);
+        }
 
         revealer.set_child(Some(&body));
         row.set_child(Some(&revealer));
