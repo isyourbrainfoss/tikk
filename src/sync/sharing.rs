@@ -315,6 +315,12 @@ pub fn parse_sharee_search(xml: &str) -> Result<Vec<Candidate>, String> {
     Ok(out)
 }
 
+/// Two principal hrefs that differ only in percent-encoding or a trailing
+/// slash name the same person or group.
+pub fn same_principal(a: &str, b: &str) -> bool {
+    decode(a).trim_end_matches('/') == decode(b).trim_end_matches('/')
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -394,6 +400,18 @@ mod tests {
         let body = share_request(&[("principal:x&<y>".into(), Access::Read)], &[]);
         assert!(body.contains("x&amp;&lt;y&gt;"));
         assert!(roxmltree::Document::parse(&body).is_ok());
+    }
+
+    #[test]
+    fn principals_compare_by_their_decoded_href() {
+        assert!(same_principal(
+            "principal:principals/groups/fam%20ily",
+            "principal:principals/groups/fam ily/"
+        ));
+        assert!(!same_principal(
+            "principal:principals/users/bob",
+            "principal:principals/groups/bob"
+        ));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use super::accounts as accounts_ui;
 use super::list_page::{self, ListPage};
 use super::nav::{SelectionSource, opens_content};
 use super::settings;
+use super::share_dialog;
 use super::stores_dialog;
 use super::text;
 use crate::view::{ListView, SortMode};
@@ -509,6 +510,17 @@ impl WindowParts {
             ui.prompt_view(list_id);
         }));
 
+        // Only the owner can share. A list shared with you, read-only or not,
+        // belongs to someone else and has no share item.
+        if list.owned && !list.read_only {
+            let ui = self.clone();
+            let pop = popover.clone();
+            box_.append(&menu_button(text::SHARE_LIST, move |_| {
+                pop.popdown();
+                ui.prompt_share(list_id);
+            }));
+        }
+
         if list.href.is_none() {
             let ui = self.clone();
             let pop = popover.clone();
@@ -566,8 +578,28 @@ impl WindowParts {
     fn prompt_new_list(&self) {
         let entry = gtk::Entry::new();
         entry.set_placeholder_text(Some(text::NAME));
+        let accounts = with_store(&self.store, |db| db.accounts().unwrap_or_default());
         let dialog = adw::AlertDialog::new(Some(text::NEW_LIST), Some(text::NEW_LIST_BODY));
-        dialog.set_extra_child(Some(&entry));
+        // With an account, ask where the list goes. The first account is the
+        // default, as before. A list on an account is created on the server
+        // by the next sync (a queued MKCALENDAR), so it works offline.
+        let mut choice = None;
+        if accounts.is_empty() {
+            dialog.set_extra_child(Some(&entry));
+        } else {
+            let mut labels: Vec<String> = accounts.iter().map(account_label).collect();
+            labels.push(text::NEW_LIST_LOCAL.to_string());
+            let (choices, index) = choice_list(&labels, 0);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            column.append(&entry);
+            let where_ = gtk::Label::new(Some(text::NEW_LIST_WHERE));
+            where_.set_halign(gtk::Align::Start);
+            where_.add_css_class("dim-label");
+            column.append(&where_);
+            column.append(&choices);
+            dialog.set_extra_child(Some(&column));
+            choice = Some(index);
+        }
         dialog.add_response("cancel", text::CANCEL);
         dialog.add_response("add", text::ADD);
         dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
@@ -578,7 +610,11 @@ impl WindowParts {
             if response == "add" {
                 let name = entry_for_dialog.text().trim().to_string();
                 if !name.is_empty() {
-                    ui.create_list(&name);
+                    let account = choice
+                        .as_ref()
+                        .and_then(|index| accounts.get(index.get() as usize))
+                        .map(|account| account.id);
+                    ui.create_list(&name, account);
                 }
             }
             dialog.close();
@@ -587,18 +623,55 @@ impl WindowParts {
         entry.grab_focus();
     }
 
-    fn create_list(&self, name: &str) {
-        let id = with_store(&self.store, |db| {
-            let account = db
-                .accounts()
-                .ok()
-                .and_then(|accounts| accounts.first().map(|account| account.id));
-            db.create_list(name, account).ok()
-        });
+    fn create_list(&self, name: &str, account: Option<i64>) {
+        let id = with_store(&self.store, |db| db.create_list(name, account).ok());
         if let Some(id) = id {
             self.reload_lists(Some(id));
             self.sync_if(sync::SyncReason::Edit);
         }
+    }
+
+    /// «Del liste…». A list that is not on a server yet cannot be shared, and
+    /// says what to do first.
+    fn prompt_share(&self, list_id: i64) {
+        let Some(list) = with_store(&self.store, |db| db.list(list_id).ok()) else {
+            return;
+        };
+        if list.account_id.is_none() {
+            let dialog =
+                adw::AlertDialog::new(Some(text::SHARE_LOCAL_TITLE), Some(text::SHARE_LOCAL_BODY));
+            dialog.add_response("cancel", text::CANCEL);
+            dialog.add_response("move", text::MOVE_TO_ACCOUNT);
+            dialog.set_response_appearance("move", adw::ResponseAppearance::Suggested);
+            let ui = self.clone();
+            dialog.connect_response(None, move |dialog, response| {
+                if response == "move" {
+                    ui.prompt_move(list_id);
+                }
+                dialog.close();
+            });
+            dialog.present(Some(&self.window));
+            return;
+        }
+        if list.href.is_none() {
+            let dialog = adw::AlertDialog::new(
+                Some(text::SHARE_NOT_ON_SERVER_TITLE),
+                Some(text::SHARE_NOT_ON_SERVER_BODY),
+            );
+            dialog.add_response("cancel", text::CANCEL);
+            dialog.add_response("sync", text::SYNC);
+            dialog.set_response_appearance("sync", adw::ResponseAppearance::Suggested);
+            let ui = self.clone();
+            dialog.connect_response(None, move |dialog, response| {
+                if response == "sync" {
+                    ui.sync_if(sync::SyncReason::Button);
+                }
+                dialog.close();
+            });
+            dialog.present(Some(&self.window));
+            return;
+        }
+        share_dialog::present(self.window.upcast_ref(), self.store.clone(), list_id);
     }
 
     fn prompt_rename(&self, id: i64) {
@@ -767,16 +840,7 @@ impl WindowParts {
             self.open_accounts();
             return;
         }
-        let labels: Vec<String> = accounts
-            .iter()
-            .map(|account| {
-                account
-                    .username
-                    .clone()
-                    .or_else(|| account.server_url.clone())
-                    .unwrap_or_else(|| text::ACCOUNT.into())
-            })
-            .collect();
+        let labels: Vec<String> = accounts.iter().map(account_label).collect();
         let (choices, index) = choice_list(&labels, 0);
         let dialog = adw::AlertDialog::new(Some(text::MOVE_TO_ACCOUNT), Some(text::PICK_ACCOUNT));
         dialog.set_extra_child(Some(&choices));
@@ -1204,7 +1268,7 @@ impl WindowParts {
 
 type PreparedAccount = (String, String, String);
 
-async fn prepare_account(account: Account) -> Result<PreparedAccount, String> {
+pub(super) async fn prepare_account(account: Account) -> Result<PreparedAccount, String> {
     match account.kind {
         AccountKind::Manual => {
             let url = account
@@ -1327,6 +1391,14 @@ fn sort_mode_label(mode: SortMode) -> &'static str {
         SortMode::LastAdded => text::SORT_LAST_ADDED,
         SortMode::Alphabetical => text::SORT_ALPHABETICAL,
     }
+}
+
+fn account_label(account: &Account) -> String {
+    account
+        .username
+        .clone()
+        .or_else(|| account.server_url.clone())
+        .unwrap_or_else(|| text::ACCOUNT.into())
 }
 
 fn choice_list(labels: &[String], selected: usize) -> (gtk::ScrolledWindow, Rc<Cell<u32>>) {

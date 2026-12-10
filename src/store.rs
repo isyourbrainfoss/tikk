@@ -1957,13 +1957,18 @@ mod tests {
             drop(store);
             let conn = rusqlite::Connection::open(&path).unwrap();
             // Put the file back at schema 3, without the new column.
-            conn.execute_batch("ALTER TABLE lists DROP COLUMN read_only; PRAGMA user_version = 3;")
-                .unwrap();
+            conn.execute_batch(
+                "ALTER TABLE lists DROP COLUMN read_only;
+                 ALTER TABLE lists DROP COLUMN owned;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
         }
         let store = Store::open(&path).unwrap();
         assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
         let list = store.lists().unwrap().remove(0);
         assert!(!list.read_only, "existing lists start out writable");
+        assert!(list.owned, "existing lists start out as the user's own");
         assert_eq!(store.tasks(list.id).unwrap().len(), 1);
         assert_eq!(
             store.dirty_tasks_all().unwrap().len(),

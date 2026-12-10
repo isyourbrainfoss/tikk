@@ -1117,7 +1117,7 @@ mod tests {
             .lists()
             .unwrap()
             .into_iter()
-            .find(|list| list.display_name == name)
+            .find(|list| list.display_name.contains(&name))
             .expect("the sharee sees the list");
         assert!(seen.read_only && !seen.owned, "{seen:?}");
         assert_eq!(lock(&theirs).tasks(seen.id).unwrap().len(), 1);
@@ -1156,7 +1156,7 @@ mod tests {
         assert!(invite.sharees.is_empty(), "{invite:?}");
         let theirs_session = Session::connect(&url, &sharee, &sharee_pw).await.unwrap();
         let (_, left) = theirs_session.discover().await.unwrap();
-        assert!(left.iter().all(|calendar| calendar.name != name));
+        assert!(left.iter().all(|calendar| !calendar.name.contains(&name)));
     }
 
     #[tokio::test]

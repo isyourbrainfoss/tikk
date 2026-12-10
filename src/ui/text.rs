@@ -4,7 +4,8 @@
 //! Code, comments, and docs stay in English.
 
 use crate::store::ChangeKind;
-use crate::sync::{FailureKind, RejectReason};
+use crate::sync::sharing::PrincipalKind;
+use crate::sync::{FailureKind, RejectReason, ShareFailure, ShareFailureKind};
 
 pub const UNDO: &str = "Angre";
 pub const ADD_TASK: &str = "Legg til en oppgave";
@@ -169,6 +170,65 @@ pub const SYNC_DETAILS_TITLE: &str = "Synkroniseringen mislyktes";
 
 /// One short line for a list that failed to sync. The full text is behind
 /// the details button.
+// Sharing a list (Nextcloud calendar sharing).
+pub const SHARE_LIST: &str = "Del liste…";
+pub const SHARE_INTRO: &str =
+    "De du deler med ser listen i Nextcloud. Skriv lar dem også endre den.";
+pub const SHARE_SHARED_WITH: &str = "Delt med";
+pub const SHARE_NOBODY: &str = "Ingen enda";
+pub const SHARE_ADD_GROUP: &str = "Legg til";
+pub const SHARE_SEARCH: &str = "Søk etter navn eller gruppe";
+pub const SHARE_READ: &str = "Les";
+pub const SHARE_WRITE: &str = "Skriv";
+pub const SHARE_REMOVE: &str = "Fjern deling";
+pub const SHARE_USER: &str = "Bruker";
+pub const SHARE_GROUP: &str = "Gruppe";
+pub const SHARE_TEAM: &str = "Team";
+pub const SHARE_TAP_TO_ADD: &str = "Trykk for å dele, bare lesing";
+pub const SHARE_LOADING: &str = "Henter delinger…";
+pub const SHARE_SEARCHING: &str = "Søker…";
+pub const SHARE_NO_RESULTS: &str = "Ingen treff";
+pub const SHARE_LOCAL_TITLE: &str = "Listen er bare på denne enheten";
+pub const SHARE_LOCAL_BODY: &str =
+    "En lokal liste kan ikke deles. Flytt den til en konto først, så kan du dele den.";
+pub const SHARE_NOT_ON_SERVER_TITLE: &str = "Listen er ikke på serveren ennå";
+pub const SHARE_NOT_ON_SERVER_BODY: &str =
+    "Listen opprettes på serveren ved neste synkronisering. Synkroniser, og prøv igjen.";
+pub const NEW_LIST_WHERE: &str = "Hvor skal listen ligge?";
+pub const NEW_LIST_LOCAL: &str = "Bare på denne enheten";
+
+/// Why a share change did not go through. Nothing is queued: sharing needs
+/// the server, and the dialog says the change was not made.
+pub fn share_failure(failure: &ShareFailure) -> String {
+    match failure.kind {
+        ShareFailureKind::Offline => {
+            "Ingen kontakt med serveren. Deling krever nett, og endringen ble ikke gjort."
+                .to_string()
+        }
+        ShareFailureKind::Auth => "Innloggingen ble avvist.".to_string(),
+        ShareFailureKind::Forbidden => {
+            "Serveren tillater ikke at du deler denne listen.".to_string()
+        }
+        ShareFailureKind::Missing => "Listen finnes ikke på serveren.".to_string(),
+        ShareFailureKind::Unsupported => {
+            "Denne serveren kan ikke dele kalendere. Deling virker med Nextcloud.".to_string()
+        }
+        ShareFailureKind::Other => format!("Delingen mislyktes: {}", failure.detail),
+    }
+}
+
+pub fn share_title(list: &str) -> String {
+    format!("Del «{list}»")
+}
+
+pub fn share_kind(kind: PrincipalKind) -> &'static str {
+    match kind {
+        PrincipalKind::User => SHARE_USER,
+        PrincipalKind::Group => SHARE_GROUP,
+        PrincipalKind::Circle => SHARE_TEAM,
+    }
+}
+
 pub fn issue_short(kind: FailureKind) -> &'static str {
     match kind {
         FailureKind::Unreachable => "Ingen kontakt med serveren",
