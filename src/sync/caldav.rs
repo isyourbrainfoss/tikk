@@ -23,6 +23,7 @@ use libdav::{Depth, PropertyName};
 use tower_http::auth::AddAuthorization;
 
 use super::plan::sync_token_rejected;
+use super::sharing;
 
 type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
 type Http = Client<Connector, String>;
@@ -66,6 +67,9 @@ pub struct RemoteCalendar {
     /// From `DAV:current-user-privilege-set`. `None` when the server did not
     /// say, which is treated as writable.
     pub writable: Option<bool>,
+    /// From `DAV:owner`: the calendar belongs to the signed-in user. `None`
+    /// when the server did not say, which is treated as owned.
+    pub owned: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -150,14 +154,15 @@ impl Session {
             .first()
             .map(|uri| uri.path().to_string())
             .filter(|path| !path.is_empty())
-            .unwrap_or(principal_path);
+            .unwrap_or_else(|| principal_path.clone());
         let found = self
             .client
             .request(FindCalendars::new(&home))
             .await
             .map_err(|err| self.classify(false, err))?;
         // One PROPFIND over the home set. A failure only means "unknown".
-        let privileges = self.privileges(&home).await.unwrap_or_default();
+        let (privileges, owners) = self.home_info(&home).await.unwrap_or_default();
+        let me = normalise_principal(&principal_path);
         let mut calendars = Vec::new();
         for calendar in found.calendars {
             // One calendar that does not answer supported-calendar-component-set
@@ -177,37 +182,130 @@ impl Session {
                 .unwrap_or("Tasks")
                 .to_string();
             let color = calendar_prop(&calendar.properties, "calendar-color").map(str::to_string);
-            let writable = privileges.get(&normalise_href(&calendar.href)).copied();
+            let key = normalise_href(&calendar.href);
+            let writable = privileges.get(&key).copied();
+            let owned = owners
+                .get(&key)
+                .map(|owner| normalise_principal(owner) == me);
             calendars.push(RemoteCalendar {
                 href: calendar.href,
                 name,
                 color,
                 writable,
+                owned,
             });
         }
         Ok((home, calendars))
     }
 
-    /// Whether the current user may write each collection under `home`.
-    /// Keyed by the normalised href. A collection the server gave no answer
-    /// for is absent.
-    pub async fn privileges(&self, home: &str) -> Result<HashMap<String, bool>, DavFailure> {
+    /// Whether the current user may write each collection under `home`, and
+    /// who owns it. Both are keyed by the normalised href. A collection the
+    /// server gave no answer for is absent.
+    pub async fn home_info(
+        &self,
+        home: &str,
+    ) -> Result<(HashMap<String, bool>, HashMap<String, String>), DavFailure> {
         let response = self
             .client
             .request(
                 Propfind::new(home)
-                    .with_properties(&[&PRIVILEGE_SET])
+                    .with_properties(&[&PRIVILEGE_SET, &OWNER])
                     .with_depth(Depth::One),
             )
             .await
             .map_err(|err| self.classify(false, err))?;
         let body = String::from_utf8_lossy(&response.body);
-        Ok(parse_privileges(&body)
+        let privileges = parse_privileges(&body)
             .into_iter()
             .filter_map(|(href, writable)| {
                 writable.map(|writable| (normalise_href(&href), writable))
             })
-            .collect())
+            .collect();
+        let owners = sharing::parse_owners(&body)
+            .into_iter()
+            .filter_map(|(href, owner)| owner.map(|owner| (normalise_href(&href), owner)))
+            .collect();
+        Ok((privileges, owners))
+    }
+
+    /// The people and groups a calendar is shared with.
+    pub async fn shares(&self, href: &str) -> Result<sharing::Invite, DavFailure> {
+        let response = self
+            .client
+            .request(Propfind::new(href).with_properties(&[&INVITE]))
+            .await
+            .map_err(|err| self.classify(false, err))?;
+        sharing::parse_invite(&String::from_utf8_lossy(&response.body))
+            .map_err(|err| self.fail(format!("unreadable sharing answer: {err}"), None, false))
+    }
+
+    /// Add or change (`set`) and remove people. Nextcloud answers 200.
+    pub async fn update_shares(
+        &self,
+        href: &str,
+        set: &[(String, sharing::Access)],
+        remove: &[String],
+    ) -> Result<(), DavFailure> {
+        let uri = self
+            .client
+            .relative_uri(href)
+            .map_err(|err| self.fail(err.to_string(), None, false))?;
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(uri)
+            .header(http::header::CONTENT_TYPE, "application/xml; charset=utf-8")
+            .body(sharing::share_request(set, remove))
+            .map_err(|err| self.fail(err.to_string(), None, false))?;
+        self.send(request).await.map(|_| ())
+    }
+
+    /// Search users and groups. `list_href` only locates the Nextcloud root.
+    pub async fn search_sharees(
+        &self,
+        list_href: &str,
+        query: &str,
+    ) -> Result<Vec<sharing::Candidate>, DavFailure> {
+        let root = sharing::nextcloud_root(list_href).ok_or_else(|| {
+            self.fail("this server has no sharee search".to_string(), None, false)
+        })?;
+        let uri = self.uri_for(&sharing::sharee_search_path(&root, query))?;
+        let request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(uri)
+            .header("OCS-APIRequest", "true")
+            .header(http::header::ACCEPT, "application/xml")
+            .body(String::new())
+            .map_err(|err| self.fail(err.to_string(), None, false))?;
+        let body = self.send(request).await?;
+        sharing::parse_sharee_search(&body).map_err(|err| self.fail(err, None, false))
+    }
+
+    fn uri_for(&self, path_and_query: &str) -> Result<Uri, DavFailure> {
+        let mut parts = self.client.base_url().clone().into_parts();
+        parts.path_and_query = Some(
+            path_and_query
+                .parse()
+                .map_err(|err: http::uri::InvalidUri| self.fail(err.to_string(), None, false))?,
+        );
+        Uri::from_parts(parts).map_err(|err| self.fail(err.to_string(), None, false))
+    }
+
+    /// One request outside the libdav request types. Any non-2xx is an error
+    /// that carries the status.
+    async fn send(&self, request: http::Request<String>) -> Result<String, DavFailure> {
+        let (head, body) = self
+            .client
+            .request_raw(request)
+            .await
+            .map_err(|err| self.fail(err.to_string(), None, false))?;
+        if !head.status.is_success() {
+            return Err(self.fail(
+                format!("http request returned {}", head.status),
+                Some(head.status.as_u16()),
+                false,
+            ));
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
     pub async fn collection_props(
@@ -463,6 +561,13 @@ impl Session {
     }
 }
 
+/// `DAV:owner` (RFC 3744). On a Nextcloud calendar shared with you it names
+/// the sharer, not you.
+const OWNER: PropertyName<'static, 'static> = PropertyName::new(names::DAV, "owner");
+
+/// `oc:invite`: who a calendar is shared with (Nextcloud).
+const INVITE: PropertyName<'static, 'static> = PropertyName::new(sharing::NS_OC, "invite");
+
 /// `DAV:current-user-privilege-set` (RFC 3744).
 const PRIVILEGE_SET: PropertyName<'static, 'static> =
     PropertyName::new(names::DAV, "current-user-privilege-set");
@@ -607,6 +712,12 @@ pub fn normalise_href(href: &str) -> String {
     libdav::encoding::normalise_percent_encoded(href)
         .map(|value| value.into_owned())
         .unwrap_or_else(|_| href.to_string())
+}
+
+/// A principal URL without its trailing slash, percent-decoded, so the owner
+/// of a calendar and the current user's principal compare equal.
+fn normalise_principal(href: &str) -> String {
+    normalise_href(href).trim_end_matches('/').to_string()
 }
 
 pub fn redact(message: &str, password: &str) -> String {

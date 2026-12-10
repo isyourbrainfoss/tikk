@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::ics;
 use crate::view::ListView;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Seconds between automatic syncs. Zero means manual.
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 300;
@@ -89,6 +89,9 @@ pub struct List {
     /// The server says this account may only read the list (a calendar shared
     /// read-only). Learned in discovery; never edited from the UI.
     pub read_only: bool,
+    /// The list belongs to this account's user. A calendar shared with you is
+    /// not owned, so it cannot be shared on. Local lists count as owned.
+    pub owned: bool,
 }
 
 /// What a rolled-back local change was.
@@ -453,6 +456,16 @@ impl Store {
             .execute(
                 "UPDATE lists SET read_only = ?1 WHERE id = ?2",
                 params![i64::from(read_only), id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn set_list_owned(&self, id: i64, owned: bool) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE lists SET owned = ?1 WHERE id = ?2",
+                params![i64::from(owned), id],
             )
             .map_err(db_err)?;
         Ok(())
@@ -1275,6 +1288,16 @@ impl Store {
                 )
                 .map_err(db_err)?;
         }
+        if self.user_version()? < 5 {
+            // Who owns the list. Lists that were already there are the user's
+            // own until discovery says a calendar was shared with them.
+            self.conn
+                .execute_batch(
+                    "ALTER TABLE lists ADD COLUMN owned INTEGER NOT NULL DEFAULT 1;
+                     PRAGMA user_version = 5;",
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 
@@ -1367,7 +1390,7 @@ impl Store {
     }
 }
 
-const LIST_COLS: &str = "id, account_id, href, display_name, color, sync_token, ctag, deleted, show_completed, store_name, read_only";
+const LIST_COLS: &str = "id, account_id, href, display_name, color, sync_token, ctag, deleted, show_completed, store_name, read_only, owned";
 
 const TASK_COLS: &str = "tasks.id, tasks.uid, tasks.list_id, tasks.href, tasks.etag, tasks.raw_ics,
     tasks.base_ics, tasks.summary, tasks.status, tasks.completed, tasks.parent_uid, tasks.sort_order,
@@ -1440,6 +1463,7 @@ fn map_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
     let deleted: i64 = row.get(7)?;
     let show_completed: i64 = row.get(8)?;
     let read_only: i64 = row.get(10)?;
+    let owned: i64 = row.get(11)?;
     Ok(List {
         id: row.get(0)?,
         account_id: row.get(1)?,
@@ -1452,6 +1476,7 @@ fn map_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<List> {
         show_completed: show_completed != 0,
         store_name: row.get(9)?,
         read_only: read_only != 0,
+        owned: owned != 0,
     })
 }
 
@@ -1805,6 +1830,12 @@ mod tests {
         assert!(store.list(id).unwrap().read_only);
         store.set_list_read_only(id, false).unwrap();
         assert!(!store.list(id).unwrap().read_only);
+        assert!(
+            store.list(id).unwrap().owned,
+            "a new list is the user's own"
+        );
+        store.set_list_owned(id, false).unwrap();
+        assert!(!store.list(id).unwrap().owned);
     }
 
     #[test]

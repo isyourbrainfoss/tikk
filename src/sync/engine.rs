@@ -82,6 +82,10 @@ pub async fn sync_account(
                 db.set_list_read_only(id, !writable)
                     .map_err(|err| err.to_string())?;
             }
+            if let Some(owned) = calendar.owned {
+                db.set_list_owned(id, owned)
+                    .map_err(|err| err.to_string())?;
+            }
             id
         };
         // Changes queued before Tikk knew the list was read-only (an item
@@ -982,7 +986,7 @@ mod tests {
             .lists()
             .unwrap()
             .into_iter()
-            .filter(|list| list.id != shared.id)
+            .filter(|list| list.id != shared.id && list.owned)
             .collect();
         assert!(
             own.iter().all(|list| !list.read_only),
@@ -1034,6 +1038,125 @@ mod tests {
         assert!(report.issues.is_empty(), "{report:?}");
         assert_eq!(report.rejections.len(), 1, "{report:?}");
         assert!(lock(&store).list(shared.id).unwrap().read_only);
+    }
+
+    /// The owner creates a list on the account, shares it read-only and then
+    /// read-write with a second user, and the second user sees the right
+    /// privileges each time. Needs two users on a Nextcloud: TIKK_IT_USER owns,
+    /// TIKK_IT_RO_USER is the sharee.
+    #[tokio::test]
+    #[ignore = "needs a Nextcloud with two users, see ci.yml"]
+    async fn a_new_list_is_shared_read_only_then_read_write() {
+        use super::super::share_ops::{Connection, grant, load, revoke, search};
+        use super::super::sharing::{Access, PrincipalKind, principal_href};
+
+        let Ok(url) = std::env::var("TIKK_IT_URL") else {
+            return;
+        };
+        let owner = std::env::var("TIKK_IT_USER").expect("TIKK_IT_USER");
+        let owner_pw = std::env::var("TIKK_IT_PASSWORD").expect("TIKK_IT_PASSWORD");
+        let sharee = std::env::var("TIKK_IT_RO_USER").expect("TIKK_IT_RO_USER");
+        let sharee_pw = std::env::var("TIKK_IT_RO_PASSWORD").expect("TIKK_IT_RO_PASSWORD");
+        let name = format!("Delt {}", &uuid::Uuid::new_v4().to_string()[..8]);
+
+        // 1. Create the list on the account. The sync makes the calendar.
+        let mine = Mutex::new(Store::open_memory().unwrap());
+        let account = lock(&mine)
+            .create_account(AccountKind::Manual, None, Some(&url), Some(&owner), None)
+            .unwrap();
+        let list_id = lock(&mine).create_list(&name, Some(account)).unwrap();
+        lock(&mine)
+            .create_task(list_id, "Pakke inn gaver", None, Some(0))
+            .unwrap();
+        let report = sync_account(&mine, account, &url, &owner, &owner_pw)
+            .await
+            .expect("owner sync");
+        assert!(report.is_clean(), "{report:?}");
+        let list = lock(&mine).list(list_id).unwrap();
+        let href = list
+            .href
+            .clone()
+            .expect("the list was created on the server");
+        assert!(list.owned && !list.read_only, "{list:?}");
+
+        // The calendar is VTODO-only.
+        let session = Session::connect(&url, &owner, &owner_pw).await.unwrap();
+        let (_, found) = session.discover().await.unwrap();
+        assert!(found.iter().any(|calendar| calendar.name == name));
+
+        // 2. Nobody yet. The sharee search finds the second user.
+        let connection = Connection {
+            server_url: url.clone(),
+            username: owner.clone(),
+            password: owner_pw.clone(),
+        };
+        assert!(load(&connection, &href).await.unwrap().sharees.is_empty());
+        let found = search(&connection, &href, &sharee).await.unwrap();
+        let candidate = found
+            .iter()
+            .find(|candidate| candidate.kind == PrincipalKind::User && candidate.id == sharee)
+            .unwrap_or_else(|| panic!("{sharee} not in {found:?}"));
+        let principal = candidate.href();
+        assert_eq!(principal, principal_href(PrincipalKind::User, &sharee));
+
+        // 3. Read-only: the sharee sees the list, read-only and not owned.
+        let invite = grant(&connection, &href, &principal, Access::Read)
+            .await
+            .unwrap();
+        assert_eq!(invite.sharees.len(), 1, "{invite:?}");
+        assert_eq!(invite.sharees[0].access, Access::Read);
+        let theirs = Mutex::new(Store::open_memory().unwrap());
+        let their_account = lock(&theirs)
+            .create_account(AccountKind::Manual, None, Some(&url), Some(&sharee), None)
+            .unwrap();
+        let report = sync_account(&theirs, their_account, &url, &sharee, &sharee_pw)
+            .await
+            .expect("sharee sync");
+        assert!(report.issues.is_empty(), "{report:?}");
+        let seen = lock(&theirs)
+            .lists()
+            .unwrap()
+            .into_iter()
+            .find(|list| list.display_name == name)
+            .expect("the sharee sees the list");
+        assert!(seen.read_only && !seen.owned, "{seen:?}");
+        assert_eq!(lock(&theirs).tasks(seen.id).unwrap().len(), 1);
+
+        // 4. Read-write: the same share, changed. They may write now and still
+        // do not own it.
+        let invite = grant(&connection, &href, &principal, Access::ReadWrite)
+            .await
+            .unwrap();
+        assert_eq!(invite.sharees.len(), 1, "{invite:?}");
+        assert_eq!(invite.sharees[0].access, Access::ReadWrite);
+        lock(&theirs)
+            .create_task(seen.id, "Pynt til tredet", None, Some(1))
+            .unwrap();
+        let report = sync_account(&theirs, their_account, &url, &sharee, &sharee_pw)
+            .await
+            .expect("sharee sync after read-write");
+        assert!(report.is_clean(), "{report:?}");
+        let seen = lock(&theirs).list(seen.id).unwrap();
+        assert!(!seen.read_only && !seen.owned, "{seen:?}");
+        // The owner receives what the sharee wrote.
+        let report = sync_account(&mine, account, &url, &owner, &owner_pw)
+            .await
+            .expect("owner sync after the sharee wrote");
+        assert!(report.is_clean(), "{report:?}");
+        assert!(
+            lock(&mine)
+                .tasks(list_id)
+                .unwrap()
+                .iter()
+                .any(|task| task.summary == "Pynt til tredet")
+        );
+
+        // 5. Remove the share: the sharee loses the calendar.
+        let invite = revoke(&connection, &href, &principal).await.unwrap();
+        assert!(invite.sharees.is_empty(), "{invite:?}");
+        let theirs_session = Session::connect(&url, &sharee, &sharee_pw).await.unwrap();
+        let (_, left) = theirs_session.discover().await.unwrap();
+        assert!(left.iter().all(|calendar| calendar.name != name));
     }
 
     #[tokio::test]

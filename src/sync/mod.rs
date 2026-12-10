@@ -7,6 +7,8 @@ mod plan;
 mod policy;
 mod report;
 mod scope;
+mod share_ops;
+pub mod sharing;
 
 pub use caldav::{parse_privileges, server_base, write_refused};
 pub use engine::{Command, Event, Handle, sync_account};
@@ -17,3 +19,7 @@ pub use plan::{
 pub use policy::{SyncReason, should_sync};
 pub use report::{FailureKind, ListIssue, RejectReason, Rejection, SyncFailure, SyncReport};
 pub use scope::{Issue, SyncScope};
+pub use share_ops::{
+    Connection, ShareFailure, ShareFailureKind, grant, load as load_shares, revoke,
+    search as search_sharees,
+};
