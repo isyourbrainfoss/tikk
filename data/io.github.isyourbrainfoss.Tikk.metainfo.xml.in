@@ -70,6 +70,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.0" date="2026-12-11">
+      <description>
+        <p>
+          Lists that are shared with you read-only are detected and locked.
+          Changes the server refuses are rolled back instead of being retried.
+          Sync errors are shown for the list they belong to.
+          New lists can be created directly on an account.
+          Lists can be shared with users or groups, with read or write access.
+        </p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-03">
       <description>
         <p>

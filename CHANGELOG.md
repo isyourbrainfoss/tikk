@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-11
 
 - Lists that are shared with you read-only are detected. Discovery reads `DAV:current-user-privilege-set` for each calendar (a privilege of `all`, `write`, `write-content` or `bind` counts as writable) and keeps the result in a new `lists.read_only` column (schema 4). A read-only list has no quick add, no check-off, no edit, delete, reorder, category or subtasks, and says «Denne listen er delt med deg som skrivebeskyttet». The overview shows a lock and «Skrivebeskyttet». Rename and Sort by store are hidden too.
 - A write the server refuses no longer retries forever. Nextcloud answers 404 (not 403) to a PUT into a read-only share, and 0.4.0 retried that every sync and showed the error on every list. Now a PUT or DELETE answered 403, 404 or 405 is taken back: a new item is removed, an edit is restored from the last synced text, a deleted item comes back. There is one toast per change, with no undo, and the change leaves the queue. A refused write also marks the list read-only until discovery says it is writable. A 412 refetches the server's version and keeps it. A transient error (5xx, network) still keeps the change queued.
